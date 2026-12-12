@@ -1,0 +1,160 @@
+import { expect, test } from "bun:test";
+import { normalize, report, trends, stats, parse, merge, day, demo } from "../mobile/src/sleep";
+import { download } from "../web/bridge";
+import { readArchive } from "../web/archive";
+import { deflateRawSync } from "node:zlib";
+const start = new Date(2026, 11, 11, 23, 50).valueOf() / 1000;
+function night(t: number, length = 480) {
+  return { start: t, minutes: Array.from({ length }, () => ({ stage: 1 })) };
+}
+test("duration, missing readings and awake time", () => {
+  const [n] = normalize([
+    { state: 0, startdate: start, enddate: start + 60, hr: { [start]: 97 } },
+    {
+      state: 2,
+      startdate: start + 60,
+      enddate: start + 180,
+      hr: { [start + 60]: 51 },
+      rr: { [start + 120]: 15 },
+    },
+  ]);
+  const s = stats(n);
+  expect(s.total).toBe(2);
+  expect(s.deep).toBe(2);
+  expect(s.hr).toBe(51);
+  expect(s.rr).toBe(15);
+  expect(s.snore).toBeNaN();
+  expect(s.efficiency).toBeCloseTo(66.67);
+});
+test("calendar window excludes selected night and days before the baseline", () => {
+  const ns = [night(start), night(start - 30 * day + 1200), night(start - 31 * day)];
+  const r = report(ns);
+  expect(r.count).toBe(1);
+  expect(r.parts[2].value).toBe(13);
+  expect(report(ns.slice(0, 1)).score).toBe(100);
+  expect(report(demo()).count).toBe(30);
+});
+test("debt counts recorded shortfalls without crediting long nights", () => {
+  const t = trends([night(start, 460), night(start - day, 520), night(start - 8 * day, 240)], 7);
+  expect(t.metrics[0].value).toBe("20m");
+  expect(t.groups.map((g) => g.count)).toEqual([1, 1]);
+});
+test("same-day nap does not replace main sleep and invalid imports fail", () => {
+  expect(merge([night(start), night(start + 12 * 3600, 30)])).toHaveLength(1);
+  expect(() => parse({ body: { series: [] } })).toThrow();
+  expect(() => parse([{ start, minutes: [{ stage: 99 }] }])).toThrow();
+});
+test("initial sync uses 24 hour windows, repeat sync deduplicates", async () => {
+  const original = globalThis.fetch;
+  let calls = 0;
+  try {
+    globalThis.fetch = async (url, options) => {
+      expect(String(url)).toBe("https://wbsapi.withings.net/v2/sleep");
+      const args = options!.body as URLSearchParams;
+      const end = Number(args.get("enddate")),
+        begin = Number(args.get("startdate"));
+      expect(end - begin).toBeLessThanOrEqual(day);
+      calls++;
+      const series =
+        begin <= start && end > start
+          ? [{ startdate: start, enddate: start + 3600, state: 3, model_id: 63 }]
+          : [];
+      return Response.json({ status: 0, body: { series } });
+    };
+    const ns = await download("test", [], start + 40000);
+    expect(calls).toBe(32);
+    expect(stats(ns[0]).rem).toBe(60);
+    expect(await download("test", ns, start + 40000)).toHaveLength(1);
+    expect(calls).toBe(34);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+function zip(files: Record<string, string>) {
+  const local: Buffer[] = [],
+    central: Buffer[] = [];
+  let offset = 0;
+  Object.entries(files).forEach(([name, text], i) => {
+    const raw = Buffer.from(text),
+      method = i % 2 ? 0 : 8,
+      data = method ? deflateRawSync(raw) : raw,
+      file = Buffer.from(name);
+    const head = Buffer.alloc(30);
+    head.writeUInt32LE(0x04034b50, 0);
+    head.writeUInt16LE(method, 8);
+    head.writeUInt32LE(data.length, 18);
+    head.writeUInt32LE(raw.length, 22);
+    head.writeUInt16LE(file.length, 26);
+    const entry = Buffer.alloc(46);
+    entry.writeUInt32LE(0x02014b50, 0);
+    entry.writeUInt16LE(method, 10);
+    entry.writeUInt32LE(data.length, 20);
+    entry.writeUInt32LE(raw.length, 24);
+    entry.writeUInt16LE(file.length, 28);
+    entry.writeUInt32LE(offset, 42);
+    local.push(head, file, data);
+    central.push(entry, file);
+    offset += 30 + file.length + data.length;
+  });
+  const dir = Buffer.concat(central),
+    end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(Object.keys(files).length, 10);
+  end.writeUInt32LE(dir.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...local, dir, end]);
+}
+function rows(chunks: [number, number[]][]) {
+  const at = (m: number) => new Date((start + m * 60) * 1000).toISOString();
+  return (
+    "start,duration,value\n" +
+    chunks
+      .map(([m, v]) => `${at(m)},"${JSON.stringify(v.map(() => 60))}","${JSON.stringify(v)}"`)
+      .join("\n")
+  );
+}
+test("Withings archive import matches session bounds and fills mat vitals", () => {
+  const at = (m: number) => new Date((start + m * 60) * 1000).toISOString();
+  const stage = rows([
+    [0, [0, 1, 2, 3]],
+    [0, [0, 1, 2, 3]],
+    [14, [3, 0]],
+    [30, [0, 0, 0]],
+  ]);
+  const [n, ...rest] = readArchive(
+    zip({
+      "raw_bed_sleep-state.csv": stage,
+      "raw_bed_hr.csv": rows([
+        [0, [70, 60, 55, 50]],
+        [14, [52, 0]],
+      ]),
+      "raw_bed_respiratory-rate.csv": "start,duration,value\n",
+      "raw_bed_Chest Movement Rate.csv": rows([[0, [14, 15, 16, 17]]]),
+      "raw_bed_snoring.csv": rows([[0, [0, 1, 1, 0]]]),
+      "raw_bed_Movement score.csv": rows([[0, [5, 0, 0, 2]]]),
+      "sleep.csv":
+        '﻿from,to,"light (s)","deep (s)","rem (s)","Night events"\n' +
+        `${at(0)},${at(16)},60,60,120,"{""1"":[0]}"\n` +
+        `${at(-900)},${at(-500)},0,0,0,\n`,
+    }),
+  );
+  expect(rest).toHaveLength(0);
+  expect(n.start).toBe(start);
+  expect(n.minutes).toHaveLength(16);
+  const s = stats(n);
+  expect(s.counts).toEqual([2, 1, 1, 2]);
+  expect(n.minutes.filter((m) => m.stage === -1)).toHaveLength(10);
+  expect(s.total).toBe(4);
+  expect(s.hr).toBe(54.25);
+  expect(s.rr).toBe(16);
+  expect(s.snore).toBe(2);
+  expect(n.minutes[15].hr).toBeUndefined();
+  expect(n.minutes[3].mvt_score).toBe(2);
+  expect(() => readArchive(zip({ "raw_bed_sleep-state.csv": stage.split("\n")[0] }))).toThrow(
+    "no Withings mat sleep",
+  );
+  expect(() => readArchive(Buffer.from("not a zip"))).toThrow("Choose a Withings archive");
+  expect(() => readArchive(zip({ "raw_bed_sleep-state.csv": "start,duration,value\nx,[,[" }))).toThrow(
+    "not a readable Withings archive",
+  );
+});

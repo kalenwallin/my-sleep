@@ -1,0 +1,709 @@
+import { NightPicker } from "../NightPicker";
+import { createFileRoute } from "@tanstack/react-router";
+import { useState, useEffect, useRef, type ReactNode } from "react";
+import Dexie from "dexie";
+import {
+  Moon,
+  ChartNoAxesCombined,
+  HeartPulse,
+  Wind,
+  Activity,
+  ChevronDown,
+  Settings2,
+  RefreshCw,
+  X,
+  Layers,
+  ArrowDownToLine,
+  Smartphone,
+  FileArchive,
+} from "lucide-react";
+import {
+  demo,
+  parse,
+  merge,
+  report,
+  formula,
+  date,
+  duration,
+  clock,
+  wake,
+  reading,
+  trends,
+  order,
+  colors,
+  stages,
+  line,
+  type Night,
+} from "../../../mobile/src/sleep";
+export const Route = createFileRoute("/")({ component: App, ssr: false });
+const db = new Dexie("MySleep");
+db.version(1).stores({ recordings: "start" });
+const records = db.table<Night, number>("recordings");
+const samples: Night[] = demo();
+type Status = {
+  connected: boolean;
+  paired: boolean;
+  nights: number;
+  last?: { file: string; nights: number; at: number };
+  problem?: string;
+};
+async function api(path: string, body: Blob | object = {}) {
+  const raw = body instanceof Blob;
+  const res = await fetch("/withings/" + path, {
+    method: "POST",
+    headers: { "X-MySleep": "1", "Content-Type": raw ? "application/zip" : "application/json" },
+    body: raw ? body : JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!res.ok) throw Error(data.error || "Failed to reach MySleep");
+  return data;
+}
+function Chart({
+  data,
+  color,
+  labels,
+  format,
+}: {
+  data: number[];
+  color: string;
+  labels: string[];
+  format: (v: number) => string;
+}) {
+  const [i, set] = useState(-1);
+  const valid = data.filter(Number.isFinite);
+  if (!valid.length) return <p>No readings available</p>;
+  const lo = Math.min(...valid),
+    hi = Math.max(...valid);
+  return (
+    <div className="graph">
+      <div className="axis">
+        <span>{+hi.toFixed(1)}</span>
+        <span>{+((lo + hi) / 2).toFixed(1)}</span>
+        <span>{+lo.toFixed(1)}</span>
+      </div>
+      <div
+        className="plot"
+        onPointerLeave={() => set(-1)}
+        onPointerMove={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          set(Math.round(((e.clientX - r.left) / r.width) * (data.length - 1)));
+        }}
+      >
+        <svg viewBox="0 0 1000 100" preserveAspectRatio="none">
+          <path
+            d={line(data)}
+            strokeWidth="2"
+            vectorEffect="non-scaling-stroke"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            fill="none"
+            stroke={color}
+          />
+        </svg>
+        {i >= 0 && (
+          <Cursor pos={i / Math.max(1, data.length - 1)}>
+            {labels[i]} · {format(data[i])}
+          </Cursor>
+        )}
+        <div className="ticks">
+          <span>{labels[0]}</span>
+          <span>{labels.length > 2 ? labels[Math.floor(data.length / 2)] : ""}</span>
+          <span>{labels.at(-1)}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+function Cursor({ pos, children }: { pos: number; children: ReactNode }) {
+  return (
+    <div className="cursor" style={{ left: pos * 100 + "%" }}>
+      <span style={{ transform: "translateX(-" + pos * 100 + "%)" }}>{children}</span>
+    </div>
+  );
+}
+function Last({ ns, goal }: { ns: Night[]; goal: number }) {
+  const { s, avg, count, parts, score } = report(ns, goal);
+  const n = ns[0],
+    a = n.minutes,
+    times = a.map((_, i) => clock(n.start + i * 60)),
+    [i, set] = useState(-1);
+  const m = a[i];
+  const ticks = (
+    <div className="ticks">
+      {[0, 1, 2, 3, 4].map((t) => (
+        <span key={t}>{clock(n.start + a.length * 15 * t)}</span>
+      ))}
+    </div>
+  );
+  return (
+    <div className="layout">
+      <article className="score">
+        <h3>
+          <Moon /> Sleep score
+        </h3>
+        <div className="summary">
+          <div
+            className="ring"
+            style={{ background: "conic-gradient(#79e5dc,#6597ff " + score + "%,#243e65 0)" }}
+          >
+            <div>
+              <strong>{score}</strong>
+              <small>out of 100</small>
+            </div>
+          </div>
+          <div>
+            <small>Time asleep</small>
+            <h2>{duration(s.total)}</h2>
+            <small>
+              {clock(n.start)} – {clock(wake(n))}
+            </small>
+            <p>{reading(s.efficiency, "%")} efficient</p>
+          </div>
+        </div>
+        <details>
+          <summary>
+            How your score works <ChevronDown />
+          </summary>
+          {parts.map((p) => (
+            <p key={p.label}>
+              <b>
+                {p.label} · {p.value}/{p.max}
+              </b>
+              <br />
+              {p.detail}
+            </p>
+          ))}
+          <small>{formula}</small>
+        </details>
+      </article>
+      <article className="stages">
+        <h3>
+          <Layers /> Sleep stages <small>Hover or use arrow keys</small>
+        </h3>
+        <div className="stageBody">
+          <div>
+            {order.map((k) => (
+              <div key={k} className="label">
+                {stages[k]}
+              </div>
+            ))}
+          </div>
+          <div
+            className="timeline"
+            role="slider"
+            aria-label="Minute of sleep"
+            aria-valuemin={0}
+            aria-valuemax={a.length - 1}
+            aria-valuenow={Math.max(0, i)}
+            aria-valuetext={times[i] ?? times[0]}
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                e.preventDefault();
+                set(Math.min(a.length - 1, Math.max(0, i + (e.key === "ArrowLeft" ? -1 : 1))));
+              }
+            }}
+            onFocus={() => set(0)}
+            onBlur={() => set(-1)}
+            onPointerLeave={() => set(-1)}
+            onPointerMove={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              set(Math.min(a.length - 1, Math.floor(((e.clientX - r.left) * a.length) / r.width)));
+            }}
+          >
+            <svg viewBox={"0 0 " + a.length + " 120"} preserveAspectRatio="none">
+              {a.map((v, j) =>
+                j &&
+                v.stage !== a[j - 1].stage &&
+                order.includes(v.stage) &&
+                order.includes(a[j - 1].stage) ? (
+                  <path
+                    key={j}
+                    stroke="#5474a9"
+                    strokeWidth="1.3"
+                    d={
+                      "M" +
+                      j +
+                      " " +
+                      (order.indexOf(a[j - 1].stage) * 30 + 15) +
+                      "V" +
+                      (order.indexOf(v.stage) * 30 + 15)
+                    }
+                  />
+                ) : null,
+              )}
+              {order.map((k, row) => (
+                <path
+                  key={k}
+                  d={a
+                    .map((v, j) => (v.stage === k ? "M" + j + " " + (row * 30 + 15) + "h1.1" : ""))
+                    .join("")}
+                  stroke={colors[k]}
+                  strokeWidth="20"
+                />
+              ))}
+            </svg>
+            {m && (
+              <Cursor pos={i / a.length}>
+                {times[i]} · {stages[m.stage] ?? (m.stage === 15 ? "Out of bed" : "Unclassified")} ·{" "}
+                {reading(m.hr!, "bpm")} · {reading(m.rr!, "br/min")}
+              </Cursor>
+            )}
+            {ticks}
+          </div>
+        </div>
+        <div className="legend">
+          {order.map((k) => (
+            <span key={k}>
+              <i style={{ background: colors[k] }} />
+              {stages[k]} <b>{duration(s.counts[k])}</b>
+            </span>
+          ))}
+        </div>
+      </article>
+      {(["hr", "rr"] as const).map((k, j) => {
+        const unit = j ? "br/min" : "bpm",
+          color = j ? colors[3] : "#ff89a9";
+        return (
+          <article className="half" key={k}>
+            <h3>
+              {j ? <Wind color={color} /> : <HeartPulse color={color} />}
+              {j ? "Respiratory rate" : "Heart rate"}
+              <b>
+                {reading(s[k], unit)} <small>avg asleep</small>
+              </b>
+            </h3>
+            <Chart
+              data={a.map((v) => v[k]!)}
+              color={color}
+              labels={times}
+              format={(v) => reading(v, unit)}
+            />
+          </article>
+        );
+      })}
+      <article className="half">
+        <h3>
+          <Activity />
+          Snoring & movement
+        </h3>
+        {(["snoring", "mvt_score"] as const).map((k, j) => (
+          <div key={k} className="events">
+            <div>{j ? "Movement" : "Snoring · " + duration(s.snore)}</div>
+            {a.some((v) => v[k] != null) ? (
+              <svg viewBox={"0 0 " + a.length + " 32"} preserveAspectRatio="none">
+                <path
+                  d={a
+                    .map((v, jj) =>
+                      v[k] ? "M" + jj + " 32v-" + (4 + (28 * v[k]!) / (j ? 255 : 60)) : "",
+                    )
+                    .join("")}
+                  stroke={j ? "#89aaff" : colors[0]}
+                  strokeWidth="1.5"
+                />
+              </svg>
+            ) : (
+              <small>Unavailable for this recording</small>
+            )}
+          </div>
+        ))}
+        {ticks}
+      </article>
+      <article className="half">
+        <h3>
+          <ChartNoAxesCombined />
+          30-day comparison <small>{count} prior nights</small>
+        </h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Metric</th>
+              <th>This night</th>
+              <th>Average</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(["total", "efficiency", "hr", "rr", "snore"] as const).map((k, j) => {
+              const fmt = (v: number) =>
+                j === 0 || j === 4 ? duration(v) : reading(v, ["", "%", "bpm", "br/min"][j]);
+              return (
+                <tr key={k}>
+                  <td>
+                    {["Time asleep", "Efficiency", "Heart rate", "Respiratory rate", "Snoring"][j]}
+                  </td>
+                  <td>{fmt(s[k])}</td>
+                  <td>{fmt(avg(k))}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </article>
+    </div>
+  );
+}
+function Trends({ ns, goal }: { ns: Night[]; goal: number }) {
+  const [days, set] = useState(30);
+  const { metrics, groups, recent } = trends(ns, days, goal);
+  return (
+    <>
+      <div className="between">
+        <p>
+          {recent.length} recorded nights ending {date(ns[0])}
+        </p>
+        <div className="switch">
+          {[7, 30, 90].map((d) => (
+            <button
+              key={d}
+              aria-pressed={d === days}
+              className={d === days ? "active" : ""}
+              onClick={() => set(d)}
+            >
+              {d} days
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="layout">
+        {metrics.map((m, i) => (
+          <article key={m.name} className="third">
+            <h3>{m.name}</h3>
+            <h2 style={{ color: m.color }}>{m.value}</h2>
+            <small>{m.note}</small>
+            <Chart
+              data={m.data}
+              color={m.color}
+              labels={recent.map((n) => date(n).slice(5))}
+              format={(v) =>
+                i === 1
+                  ? duration(v) + " from midnight"
+                  : i === 2 || i === 3
+                    ? reading(v, i === 2 ? "%" : "bpm")
+                    : duration(v)
+              }
+            />
+            <small>
+              {
+                [
+                  "Minutes short",
+                  "Minutes from midnight",
+                  "Percent",
+                  "Beats per minute",
+                  "Minutes",
+                  "Minutes",
+                ][i]
+              }
+            </small>
+          </article>
+        ))}
+        <article className="full">
+          <h3>
+            Weekday vs weekend <small>Grouped by wake-up day</small>
+          </h3>
+          <table>
+            <thead>
+              <tr>
+                <th>Day</th>
+                <th>Nights</th>
+                <th>Time asleep</th>
+                <th>Efficiency</th>
+              </tr>
+            </thead>
+            <tbody>
+              {groups.map((g) => (
+                <tr key={g.name}>
+                  <td>{g.name}</td>
+                  <td>{g.count}</td>
+                  <td>{g.total}</td>
+                  <td>{g.eff}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </article>
+      </div>
+    </>
+  );
+}
+function App() {
+  const [ns, set] = useState(samples),
+    [idx, select] = useState(0),
+    [trend, tab] = useState(false),
+    [busy, working] = useState(false),
+    [mac, update] = useState<Status>({ connected: false, paired: false, nights: 0 }),
+    [error, warn] = useState(""),
+    [code, pair] = useState(""),
+    [goal, target] = useState(480);
+  const modal = useRef<HTMLDialogElement>(null),
+    seen = useRef(0);
+  const connected = mac.connected,
+    linked = connected || mac.nights > 0;
+  async function run(fn: () => Promise<void>) {
+    working(true);
+    warn("");
+    try {
+      await fn();
+    } catch (e) {
+      warn(e instanceof Error ? e.message : "Unable to load data");
+      modal.current?.showModal();
+    } finally {
+      working(false);
+    }
+  }
+  async function load(data: unknown) {
+    const nights = merge([...(await records.toArray()), ...parse(data)]);
+    await db.transaction("rw", records, async () => {
+      await records.clear();
+      await records.bulkPut(nights);
+    });
+    set(nights);
+    select(0);
+    modal.current?.close();
+  }
+  async function refresh(path = "sync") {
+    const nights: Night[] = await api(path);
+    const status: Status = await api("status");
+    seen.current = status.last?.at ?? 0;
+    update(status);
+    if (nights.length) await load(nights);
+  }
+  async function upload(f: File) {
+    if (!/\.zip$/i.test(f.name)) return load(JSON.parse(await f.text()));
+    await load(await api("import?" + new URLSearchParams({ name: f.name }), f));
+    update(await api("status"));
+  }
+  useEffect(() => {
+    void run(async () => {
+      target(Number(localStorage.getItem("goal")) || 480);
+      const nights = await records.toArray();
+      if (nights.length) set(merge(nights));
+      if (location.search) history.replaceState(null, "", "/");
+      await refresh();
+    });
+    // The Mac imports archives from Downloads on its own; pick them up on return to the tab.
+    const check = async () => {
+      if (document.visibilityState !== "visible") return;
+      const status: Status | null = await api("status").catch(() => null);
+      if (status && (status.last?.at ?? 0) !== seen.current) void run(() => refresh("nights"));
+    };
+    document.addEventListener("visibilitychange", check);
+    return () => document.removeEventListener("visibilitychange", check);
+  }, []);
+  const sample = ns === samples;
+  return (
+    <>
+      <header>
+        <div className="bar">
+          <div className="brand">
+            <img src="/moon.svg" alt="" />
+            MySleep
+          </div>
+          <nav>
+            <button className={!trend ? "active" : ""} onClick={() => tab(false)}>
+              <Moon />
+              Last Night
+            </button>
+            <button className={trend ? "active" : ""} onClick={() => tab(true)}>
+              <ChartNoAxesCombined />
+              Trends
+            </button>
+          </nav>
+          <div className="actions">
+            {linked && (
+              <button
+                title={connected ? "Sync Withings" : "Check Downloads for new archives"}
+                aria-label="Sync"
+                disabled={busy}
+                onClick={() => run(() => refresh())}
+              >
+                <RefreshCw />
+              </button>
+            )}
+            <button onClick={() => modal.current?.showModal()}>
+              <Settings2 />
+              {connected ? "Withings" : sample ? "Connect Withings" : "Data & goal"}
+            </button>
+          </div>
+        </div>
+      </header>
+      <main>
+        <div className="between">
+          <h1>
+            {trend ? "Trends" : idx ? "Sleep details" : "Last Night"}
+            {sample && <em>Sample data</em>}
+            {busy && <small> Syncing…</small>}
+          </h1>
+          {!trend && <NightPicker nights={ns} index={idx} select={select} />}
+        </div>
+        {trend ? (
+          <Trends ns={ns} goal={goal} />
+        ) : (
+          <Last key={ns[idx].start} ns={ns.slice(idx)} goal={goal} />
+        )}
+      </main>
+      <dialog ref={modal}>
+        <div className="between">
+          <h2>Sleep data</h2>
+          <button aria-label="Close" onClick={() => modal.current?.close()}>
+            <X />
+          </button>
+        </div>
+        {error && <p role="alert">{error}</p>}
+        <label>
+          Nightly goal{" "}
+          <select
+            value={goal}
+            onChange={(e) => {
+              target(+e.target.value);
+              localStorage.setItem("goal", e.target.value);
+            }}
+          >
+            {Array.from({ length: 33 }, (_, j) => (
+              <option key={j} value={240 + j * 15}>
+                {duration(240 + j * 15)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <h3>
+          <FileArchive /> Withings archive
+        </h3>
+        <p>
+          Request a copy in{" "}
+          <a
+            href="https://account.withings.com/export/user_select"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Withings → Save my data
+          </a>{" "}
+          and download it from the email. While MySleep runs, it imports <code>data_….zip</code>{" "}
+          archives from Downloads on this Mac.
+        </p>
+        {mac.last && (
+          <p>
+            Last import · {mac.last.file} · {mac.last.nights}{" "}
+            {mac.last.nights === 1 ? "night" : "nights"} ·{" "}
+            {new Date(mac.last.at).toLocaleString("en-US", {
+              month: "short",
+              day: "numeric",
+              hour: "numeric",
+              minute: "2-digit",
+            })}
+          </p>
+        )}
+        {mac.problem && <p role="alert">{mac.problem}</p>}
+        <label className="upload">
+          Choose archive or JSON
+          <input
+            type="file"
+            accept=".zip,.json,application/zip,application/json"
+            disabled={busy}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void run(() => upload(f));
+              e.target.value = "";
+            }}
+          />
+        </label>
+        {linked && (
+          <>
+            <p>
+              Enable private phone access over Tailscale on port 8454 while this server is running.
+            </p>
+            <button disabled={busy} onClick={() => run(async () => pair((await api("pair")).code))}>
+              <Smartphone />
+              Pair Android
+            </button>
+            {code && <p>Enter {code} on your phone within 5 minutes.</p>}
+          </>
+        )}
+        {connected ? (
+          <p>Your Mac also syncs with the Withings API when you open MySleep.</p>
+        ) : (
+          <details>
+            <summary>
+              Withings API · requires Withings+ <ChevronDown />
+            </summary>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const keys = Object.fromEntries(new FormData(e.currentTarget));
+                void run(async () => {
+                  location.assign((await api("connect", keys)).url);
+                });
+              }}
+            >
+              <p>
+                Create a personal app in the{" "}
+                <a
+                  href="https://developer.withings.com/dashboard/"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Withings developer dashboard
+                </a>{" "}
+                and register this callback URL.
+              </p>
+              <code>http://localhost:3014/withings/callback</code>
+              <p>Credentials stay on this Mac. MySleep requests activity access for sleep data.</p>
+              <input required name="client_id" placeholder="Client ID" aria-label="Client ID" />
+              <input
+                required
+                type="password"
+                name="client_secret"
+                autoComplete="off"
+                placeholder="Client secret"
+                aria-label="Client secret"
+              />
+              <button className="active" disabled={busy}>
+                Continue to Withings
+              </button>
+            </form>
+          </details>
+        )}
+        {(!sample || connected) && <hr />}
+        {!sample && (
+          <button
+            onClick={() => {
+              const a = document.createElement("a");
+              a.download = "mysleep.json";
+              a.href = URL.createObjectURL(
+                new Blob([JSON.stringify(ns)], { type: "application/json" }),
+              );
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+            }}
+          >
+            <ArrowDownToLine />
+            Export nights
+          </button>
+        )}
+        {(!sample || connected) && (
+          <button
+            disabled={busy}
+            onClick={() => {
+              if (
+                confirm(
+                  (connected ? "Disconnect Withings, revoke" : "Revoke") +
+                    " phone pairing and clear all MySleep nights on this Mac and browser?",
+                )
+              )
+                void run(async () => {
+                  await api("disconnect");
+                  await records.clear();
+                  update({ connected: false, paired: false, nights: 0 });
+                  set(samples);
+                  select(0);
+                  pair("");
+                  modal.current?.close();
+                });
+            }}
+          >
+            {connected ? "Disconnect & clear data" : "Clear data"}
+          </button>
+        )}
+      </dialog>
+    </>
+  );
+}

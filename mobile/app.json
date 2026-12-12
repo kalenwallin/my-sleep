@@ -1,0 +1,29 @@
+{
+  "expo": {
+    "name": "MySleep",
+    "slug": "mysleep",
+    "scheme": "mysleep",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/moon.png",
+    "userInterfaceStyle": "dark",
+    "android": {
+      "package": "com.kalenwallin.mysleep",
+      "allowBackup": false,
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE"
+      ],
+      "adaptiveIcon": {
+        "backgroundColor": "#081938",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      }
+    },
+    "plugins": ["expo-router", "expo-secure-store", "expo-font"],
+    "web": {
+      "favicon": "./assets/favicon.png"
+    }
+  }
+}

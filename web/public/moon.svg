@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="1024" height="1024">
+  <title>Smiling crescent moon with three Zs</title>
+  <rect width="128" height="128" fill="#081938"/>
+  <g id="moon">
+    <path fill="#edecff" d="M61 12C64 12 66 14 64 18C48 49 80 81 111 65C115 63 117 65 116 70A52 52 0 1 1 61 12Z"/>
+    <path fill="#d3d3ff" d="M44 16C19 59 44 108 88 110A52 52 0 0 1 44 16Z"/>
+    <path fill="#a0a5e5" d="M14 50Q18 35 30 25C40 38 30 55 14 50M42 111C45 94 68 96 68 116Q54 117 42 111"/>
+    <path fill="#ff9fb0" d="M23 80a8 6 0 1 0 16 0a8 6 0 1 0-16 0M72 80a8 6 0 1 0 16 0a8 6 0 1 0-16 0"/>
+    <path fill="none" stroke="#405363" stroke-width="5" stroke-linecap="round" d="M32 70q4 5 9 0M70 70q4 5 9 0"/>
+    <path fill="#405363" d="M47 75C47 71 52 73 55.5 73S64 71 64 75C64 84 47 84 47 75"/>
+    <path fill="none" stroke="#a8caff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" d="M70 44h7l-7 8h7M84 30h10L84 42h10M101 13h15l-15 17h15"/>
+  </g>
+</svg>

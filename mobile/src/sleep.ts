@@ -1,0 +1,289 @@
+export type Minute = {
+  stage: number;
+  hr?: number;
+  rr?: number;
+  snoring?: number;
+  mvt_score?: number;
+};
+export type Night = { start: number; minutes: Minute[] };
+export type Segment = {
+  startdate: number;
+  enddate: number;
+  state: number;
+  model_id?: number;
+} & Partial<Record<"hr" | "rr" | "snoring" | "mvt_score", Record<string, number>>>;
+export const stages = ["Awake", "Light", "Deep", "REM"];
+export const colors = ["#ffb171", "#548dff", "#6158ec", "#47decd"];
+export const order = [0, 3, 1, 2];
+export const day = 86400;
+export const mean = (a: number[]) => {
+  const v = a.filter(Number.isFinite);
+  return v.reduce((s, n) => s + n, 0) / v.length;
+};
+export function duration(n: number) {
+  if (!Number.isFinite(n)) return "—";
+  const m = Math.round(Math.abs(n));
+  return (n < 0 ? "−" : "") + (m >= 60 ? Math.floor(m / 60) + "h " : "") + (m % 60) + "m";
+}
+export function clock(t: number) {
+  return new Date(t * 1000).toLocaleTimeString("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
+}
+export function wake(n: Night) {
+  return n.start + n.minutes.length * 60;
+}
+export function date(n: Night) {
+  return new Date(wake(n) * 1000).toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+}
+function calendar(n: Night) {
+  const d = new Date(wake(n) * 1000);
+  return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
+}
+export function merge(ns: Night[]) {
+  const byDate = new Map<number, Night>();
+  for (const n of ns) {
+    const key = calendar(n);
+    if ((byDate.get(key)?.minutes.length ?? 0) <= n.minutes.length) byDate.set(key, n);
+  }
+  return [...byDate.values()].sort((a, b) => b.start - a.start);
+}
+export function parse(data: unknown): Night[] {
+  const raw = data as { body?: { series?: Segment[] }; series?: Segment[] };
+  const series = raw?.body?.series ?? raw?.series;
+  if (Array.isArray(series)) return normalize(series);
+  if (
+    !Array.isArray(data) ||
+    !data.length ||
+    !data.every(
+      (n: Night) =>
+        Number.isSafeInteger(n?.start) &&
+        n.start > 0 &&
+        n.start < 1e10 &&
+        Array.isArray(n.minutes) &&
+        n.minutes.length > 0 &&
+        n.minutes.length <= 1440 &&
+        n.minutes.every(
+          (m) =>
+            Number.isInteger(m?.stage) &&
+            m.stage >= -1 &&
+            m.stage <= 15 &&
+            ["hr", "rr", "mvt_score", "snoring"].every(
+              (k) => !(k in m) || Number.isFinite(m[k as keyof Minute]),
+            ),
+        ),
+    )
+  )
+    throw Error("Choose a MySleep export or Withings Sleep v2 Get JSON.");
+  return merge(data);
+}
+export function normalize(series: Segment[]) {
+  const nights: Night[] = [];
+  for (const s of [...series].sort((a, b) => a.startdate - b.startdate)) {
+    if (
+      !Number.isSafeInteger(s.startdate) ||
+      !Number.isSafeInteger(s.enddate) ||
+      s.startdate <= 0 ||
+      s.enddate <= s.startdate ||
+      s.enddate - s.startdate > day ||
+      !Number.isInteger(s.state)
+    )
+      throw Error("Invalid Withings sleep interval.");
+    if (s.model_id && ![60, 61, 63].includes(s.model_id)) continue;
+    let n = nights.at(-1);
+    if (!n || s.startdate - wake(n) > 3600 || s.enddate - n.start > day) {
+      n = { start: s.startdate, minutes: [] };
+      nights.push(n);
+    }
+    const start = n.start;
+    while (n.minutes.length < Math.round((s.enddate - start) / 60)) n.minutes.push({ stage: -1 });
+    for (let j = Math.round((s.startdate - start) / 60); j < n.minutes.length; j++)
+      n.minutes[j].stage = s.state;
+    for (const key of ["hr", "rr", "snoring", "mvt_score"] as const) {
+      for (const [t, v] of Object.entries(s[key] ?? {})) {
+        const m = n.minutes[Math.floor((+t - start) / 60)];
+        if (m && Number.isFinite(v) && v >= 0 && (!(key === "hr" || key === "rr") || v > 0))
+          m[key] = v;
+      }
+    }
+  }
+  const result = merge(nights).filter((n) => n.minutes.some((m) => isSleep(m)));
+  if (!result.length) throw Error("No recorded mat sleep found in this file or date range.");
+  return result;
+}
+const isSleep = (m: Minute) => m.stage >= 1 && m.stage <= 5;
+export function stats(n: Night) {
+  const asleep = n.minutes.filter(isSleep);
+  const total = asleep.length,
+    efficiency = (100 * total) / n.minutes.length;
+  const time = new Date(n.start * 1000);
+  const bed = ((time.getHours() + 12) % 24) * 60 + time.getMinutes() - 720;
+  const hr = mean(asleep.map((m) => m.hr!)),
+    rr = mean(asleep.map((m) => m.rr!));
+  const counts = stages.map((_, i) => n.minutes.filter((m) => m.stage === i).length);
+  const snore = n.minutes.some((m) => m.snoring != null)
+    ? n.minutes.reduce((s, m) => s + (m.snoring ?? 0), 0) / 60
+    : NaN;
+  return {
+    total,
+    efficiency,
+    bed,
+    hr,
+    rr,
+    counts,
+    snore,
+    deep: counts[2],
+    rem: counts[3],
+    weekend: [0, 6].includes(new Date(wake(n) * 1000).getDay()),
+  };
+}
+export function report(nights: Night[], goal = 480) {
+  const n = nights[0],
+    s = stats(n);
+  const past = nights
+    .slice(1)
+    .filter((v) => calendar(n) - calendar(v) <= 30)
+    .map(stats);
+  const avg = (key: "total" | "efficiency" | "hr" | "rr" | "bed" | "snore") =>
+    mean(past.map((v) => v[key]));
+  const diff = Math.abs(s.bed - avg("bed"));
+  const parts = [
+    {
+      label: "Duration",
+      value: Math.round(60 * Math.min(1, s.total / goal)),
+      max: 60,
+      detail: duration(s.total) + " of " + duration(goal) + " goal",
+    },
+    {
+      label: "Efficiency",
+      value: Math.round((25 * s.efficiency) / 100),
+      max: 25,
+      detail: s.efficiency.toFixed(1) + "% of time in bed asleep",
+    },
+    {
+      label: "Timing",
+      value: past.length ? Math.round(15 * Math.max(0, 1 - diff / 120)) : 0,
+      max: past.length ? 15 : 0,
+      detail: past.length ? duration(diff) + " from usual bedtime" : "Needs an earlier night",
+    },
+  ];
+  const score = Math.round(
+    (100 * parts.reduce((a, p) => a + p.value, 0)) / parts.reduce((a, p) => a + p.max, 0),
+  );
+  return { s, avg, score, parts, count: past.length };
+}
+export const formula =
+  "Points scale linearly with your sleep goal (60) and efficiency (25). Timing starts at 15 and loses one point every 8 minutes from your prior 30-day mean bedtime, down to zero. Each part is rounded. Without history the first 85 points are scaled to 100.";
+export function trends(ns: Night[], days: number, goal = 480) {
+  const recent = ns.filter((n) => calendar(ns[0]) - calendar(n) < days).reverse();
+  const rows = recent.map(stats);
+  const beds = mean(rows.map((r) => r.bed));
+  const debt = rows.reduce((sum, r) => sum + Math.max(0, goal - r.total), 0);
+  const metrics = [
+    {
+      name: "Sleep debt",
+      value: duration(debt),
+      data: rows.map((r) => Math.max(0, goal - r.total)),
+      note: "Total nightly shortfall · " + duration(goal) + " goal",
+      color: colors[0],
+    },
+    {
+      name: "Bedtime consistency",
+      value: "±" + duration(Math.sqrt(mean(rows.map((r) => (r.bed - beds) ** 2)))),
+      data: rows.map((r) => r.bed),
+      note: "Standard deviation of bedtimes",
+      color: colors[3],
+    },
+    {
+      name: "Sleep efficiency",
+      value: Math.round(mean(rows.map((r) => r.efficiency))) + "%",
+      data: rows.map((r) => r.efficiency),
+      note: "Asleep / time in bed",
+      color: colors[1],
+    },
+    {
+      name: "Resting heart rate",
+      value: reading(mean(rows.map((r) => r.hr)), "bpm"),
+      data: rows.map((r) => r.hr),
+      note: "Estimated by mean sleeping pulse",
+      color: "#ff839f",
+    },
+    ...(["deep", "rem"] as const).map((k, i) => ({
+      name: i ? "REM sleep" : "Deep sleep",
+      value: duration(mean(rows.map((r) => r[k]))),
+      data: rows.map((r) => r[k]),
+      note: "Average per recorded night",
+      color: colors[i + 2],
+    })),
+  ];
+  const groups = [false, true].map((w) => {
+    const a = rows.filter((v) => v.weekend === w);
+    return {
+      name: w ? "Weekend" : "Weekday",
+      count: a.length,
+      total: duration(mean(a.map((v) => v.total))),
+      eff: reading(mean(a.map((v) => v.efficiency)), "%"),
+    };
+  });
+  return { metrics, groups, recent };
+}
+export const reading = (v: number, u: string) =>
+  Number.isFinite(v) ? Math.round(v) + " " + u : "—";
+export function line(a: number[], h = 100) {
+  const valid = a.filter(Number.isFinite);
+  const min = Math.min(...valid),
+    max = Math.max(...valid);
+  const y = (v: number) => (max === min ? h / 2 : h - 6 - ((h - 12) * (v - min)) / (max - min));
+  return a
+    .map((v, i) =>
+      Number.isFinite(v)
+        ? (i && Number.isFinite(a[i - 1]) ? "L" : "M") +
+          ((1000 * i) / Math.max(1, a.length - 1)).toFixed(2) +
+          " " +
+          y(v).toFixed(2) +
+          "h0.1"
+        : "",
+    )
+    .join("");
+}
+export function demo() {
+  let seed = 124;
+  const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  return Array.from({ length: 31 }, (_, i) => {
+    const d = new Date();
+    d.setDate(d.getDate() - 1 - i);
+    d.setHours(22, Math.floor(i ? 30 + rand() * 95 : 54), 0, 0);
+    const length = i ? Math.round(400 + rand() * 135) : 502;
+    const minutes = Array.from({ length }, (_, j) => {
+      const cycle = j % 96;
+      const stage =
+        j < 12 || j > length - 5 || cycle === 91 || (j >= 291 && j < 304)
+          ? 0
+          : cycle > 70 - j / 35
+            ? 3
+            : cycle > 18 && cycle < 48 - j / 18
+              ? 2
+              : 1;
+      return {
+        stage,
+        hr: Math.round(
+          57 +
+            Math.sin(j / 13) * 3 +
+            rand() * 4 +
+            (stage === 0 ? 9 : stage === 2 ? -4 : 0) +
+            (i % 5),
+        ),
+        rr: +(14 + Math.sin(j / 22) + rand() * 2 + (i % 3)).toFixed(1),
+        snoring: cycle > 34 && cycle < 43 && rand() > 0.3 ? 50 : 0,
+        mvt_score: rand() > (stage === 0 ? 0.58 : 0.94) ? Math.floor(rand() * 220) : 0,
+      };
+    });
+    return { start: d.getTime() / 1000, minutes };
+  });
+}

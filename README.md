@@ -1,0 +1,38 @@
+# MySleep
+
+Open [MySleep](http://localhost:3014) on the Mac. The [dev-directory dashboard](http://localhost:7400) starts and stops the MySleep process. The site runs on loopback. Both clients clearly mark generated sample nights until you load recordings.
+
+## Get your sleep data
+
+Withings only allows Public API access with a Withings+ subscription, even for a personal app. Without it, use the free data archive.
+
+1. Sign in to [Withings → Save my data](https://account.withings.com/export/user_select) and choose **Start my archive**. Withings emails you when it's ready.
+2. Open the link in the email and choose **Recover your data as a csv file**. The browser saves `data_<initials>_<number>.zip` to Downloads.
+3. While MySleep runs on the Mac, it imports new `data_*.zip` archives from Downloads automatically. Return to the MySleep tab, or press the refresh icon, to see them. The first scan triggers a macOS prompt for Downloads access. If access is denied, open **Data & goal** (**Connect Withings** before you have data) and choose the archive with **Choose archive or JSON**.
+4. Request a new archive whenever you want newer nights. Each archive is complete, so importing it again only adds new nights.
+
+With Withings+, you can use the API instead. Create a personal Public API application in the [Withings developer dashboard](https://developer.withings.com/dashboard/) and register `http://localhost:3014/withings/callback` exactly. Open **Withings API · requires Withings+** in MySleep, enter the client ID and secret, and approve the activity permission. The Mac downloads up to 32 days on the first sync and keeps history on later syncs.
+
+**Choose archive or JSON** also accepts a JSON response from [Withings Sleep v2 Get](https://developer.withings.com/api-reference/#operation/sleepv2-get) with a body.series array, or a MySleep export. The web export contains personal measurements in plain JSON. Keep it private.
+
+## Use the phone
+
+1. Install **MySleep-1.0-arm64.apk** on the Galaxy. Connect the phone and Mac to your Tailscale network.
+2. On the Mac, open **Data & goal** and choose **Pair Android**. It appears once the Mac has nights. On Android, tap **Demo · Connect**, enter the eight-digit code within five minutes, then **Sync from Mac**.
+3. Use **Data & goal → Sync from Mac** for future updates. The Mac must be awake with MySleep running during sync. Saved nights remain available offline.
+4. Adjust your goal on each device. The default is eight hours.
+
+## Privacy and calculations
+
+The Mac holds OAuth credentials, the phone token, a recording cache and a list of imported archives under `~/.config/mysleep/` with owner-only file permissions. Archives stay in Downloads. MySleep only reads them. The browser stores nights in Dexie / IndexedDB. Android stores nights in the app sandbox and the pairing token in SecureStore. The optional pairing action starts a separate HTTPS Tailscale Serve endpoint on port 8454 pointing to the token-protected phone service on loopback port 3015. Only the paired phone token or a short-lived code can request data. Pairing another phone replaces the token. Clear data on the Mac to remove its credentials, phone token, cache and current browser data. Archives already in Downloads stay skipped after clearing. Choose one manually to import it again. Clear the phone and any other browser copies separately. Remove app access at Withings to revoke provider authorization.
+
+The shared model rounds intervals to minutes, joins segments up to an hour apart, and keeps the longest session per local wake date. Archive nights are trimmed to the session bounds in the archive's sleep.csv, so they match the Withings app. Archives leave the respiratory rate file empty, so MySleep uses the mat's chest movement rate. Archive snoring is a per-minute flag, counted as a full minute. Blank measurements stay missing. Gaps count toward elapsed time in bed. The timeline uses local device time. Movement depends on the mat and region. Resting heart rate is approximated with sleeping pulse. Sleep debt sums positive shortfalls on recorded nights within the chosen period. The weekend comparison uses Saturday and Sunday wake dates.
+
+The personal score awards up to 60 points for reaching the sleep goal, 25 for the fraction of time in bed asleep and 15 for bedtime consistency. Timing loses one point per eight minutes away from the prior 30-day mean bedtime. Each component is rounded and bounded. When there is no history, the score is normalized from 85 to 100. Open the score breakdown to see each contribution.
+
+## Development
+
+- Web uses TanStack Start, React, Dexie and Oxc. In `web`, run `npm ci`, then `npm run dev` if dev-directory isn't running it. The Withings bridge runs in Vite dev mode. `npm run build` validates the UI bundle. Use `npm run format && npm run check` for formatting, type checks and lint.
+- Android uses Expo SDK 58, Expo Router and react-native-svg. In `mobile`, run `npm ci` and set `EXPO_PUBLIC_MY_SLEEP_URL` in .env.local to your Mac's Tailscale HTTPS origin on port 8454. This is a public address in the binary. Never put credentials there. Run `npx expo prebuild --platform android` and `cd android && ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a` for a local personal build. Preserve the signing key for updates. The local build uses the Expo template debug signing configuration.
+- Run `bun test scripts/sleep.test.ts` at the project root. Shared normalization, scoring, and trend calculations live in mobile/src/sleep.ts. The Withings archive reader lives in web/archive.ts and runs only on the Mac.
+- [TanStack Charts](https://tanstack.com/charts/latest/docs/comparison) offers a declarative mark and channel grammar. [Recharts](https://recharts.org/) provides composed React charts for the web. Both work for conventional web plots. MySleep uses shared geometry and native or browser SVG to keep the minute cursor, stages, gaps and event bars aligned without separate chart engines.
