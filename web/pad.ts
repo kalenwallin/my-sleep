@@ -9,6 +9,8 @@ export type PadStatus = {
   stage: string;
   startedAt?: number;
   finishedAt?: number;
+  // A sync can be stopped until the pad connects, so a transfer is never cut short.
+  cancellable?: boolean;
 };
 
 type PadProcess = Pick<ChildProcess, "stdout" | "stderr" | "once" | "kill" | "killed">;
@@ -87,6 +89,7 @@ export class PadJob {
       status: "running",
       stage: "Starting Bluetooth scan…",
       startedAt: Date.now(),
+      cancellable: true,
     };
     this.process = child;
     // Only publish recognized progress messages, never raw diagnostics.
@@ -127,24 +130,28 @@ export class PadJob {
   }
 
   cancel() {
-    if (!this.process) return false;
-    return this.process.kill();
+    if (!this.process || !this.current.cancellable || !this.process.kill()) return false;
+    // Detach now so the stopped script's exit isn't reported as a failure.
+    this.finish("idle", "Sleep Pad sync stopped.");
+    return true;
   }
 
   close() {
-    this.cancel();
+    this.process?.kill();
   }
 
   private finish(status: PadStatus["status"], stage: string) {
-    this.current = { ...this.current, status, stage, finishedAt: Date.now() };
+    this.current = { ...this.current, status, stage, finishedAt: Date.now(), cancellable: false };
     this.process = undefined;
   }
 
   private progress(line: string) {
     if (line.includes("Waiting for the Sleep Pad advertisement"))
       this.current.stage = "Power cycle the pad now: unplug for 5 seconds, then plug back in.";
-    else if (line.startsWith("Connected;")) this.current.stage = "Connected. Authenticating…";
-    else if (line.startsWith("Answering association challenge"))
+    else if (line.startsWith("Connected;")) {
+      this.current.stage = "Connected. Authenticating…";
+      this.current.cancellable = false;
+    } else if (line.startsWith("Answering association challenge"))
       this.current.stage = "Authenticating with the pad…";
     else if (line.startsWith("Authenticated;"))
       this.current.stage = "Authenticated. Requesting intervals…";

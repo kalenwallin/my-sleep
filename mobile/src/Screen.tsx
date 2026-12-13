@@ -135,6 +135,7 @@ type PadStatus = {
   stage: string;
   startedAt?: number;
   finishedAt?: number;
+  cancellable?: boolean;
 };
 
 async function macRequest(path: string, code = "") {
@@ -612,6 +613,13 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
       Alert.alert("Could not start Sleep Pad sync", String(e));
     }
   }
+  async function stopPad() {
+    try {
+      setPad(await macRequest("pad-cancel"));
+    } catch (e) {
+      Alert.alert("Could not stop Sleep Pad sync", String(e));
+    }
+  }
   const loadPadNights = useEffectEvent(() => sync("pad-nights"));
   useEffect(() => {
     if (!settings || pad.status !== "idle") return;
@@ -702,7 +710,11 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
                   disabled={pad.status === "running"}
                   press={() => void startPad()}
                 />
+                {pad.status === "running" && pad.cancellable && (
+                  <B label="Stop Sleep Pad sync" press={() => void stopPad()} />
+                )}
                 {pad.status === "running" && <T color={blue}>{pad.stage}</T>}
+                {pad.status === "idle" && !!pad.stage && <T color={muted}>{pad.stage}</T>}
                 {pad.status === "error" && <T color={colors[0]}>{pad.stage}</T>}
               </>
             )}

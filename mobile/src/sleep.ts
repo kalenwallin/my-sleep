@@ -49,9 +49,20 @@ function calendar(n: Night) {
   const d = new Date(wake(n) * 1000);
   return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
 }
+const isSleep = (m: Minute) => m.stage >= 1 && m.stage <= 5;
+/** Drop the awake or unscored minutes before falling asleep and after the final wake. */
+export function trim(n: Night): Night {
+  const first = n.minutes.findIndex(isSleep);
+  if (first < 0) return n;
+  let last = n.minutes.length - 1;
+  while (last > first && !isSleep(n.minutes[last])) last--;
+  if (first === 0 && last === n.minutes.length - 1) return n;
+  return { start: n.start + first * 60, minutes: n.minutes.slice(first, last + 1) };
+}
 export function merge(ns: Night[]) {
   const byDate = new Map<number, Night>();
-  for (const n of ns) {
+  for (const night of ns) {
+    const n = trim(night);
     const key = calendar(n);
     if ((byDate.get(key)?.minutes.length ?? 0) <= n.minutes.length) byDate.set(key, n);
   }
@@ -124,7 +135,6 @@ export function normalize(series: Segment[]) {
   if (!result.length) throw Error("No recorded mat sleep found in this file or date range.");
   return result;
 }
-const isSleep = (m: Minute) => m.stage >= 1 && m.stage <= 5;
 export function stats(n: Night) {
   const asleep = n.minutes.filter(isSleep);
   const total = asleep.length,

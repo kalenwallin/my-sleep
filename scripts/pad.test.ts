@@ -44,7 +44,7 @@ test("manual pad job reports progress, imports, and can run again", () => {
   expect(job.start().status).toBe("running");
 });
 
-test("failed and cancelled jobs preserve existing status semantics", () => {
+test("failed jobs report an error without raw details", () => {
   const child = fakeProcess();
   const job = new PadJob(() => child);
   job.start();
@@ -53,15 +53,43 @@ test("failed and cancelled jobs preserve existing status semantics", () => {
   child.emit("close", 1);
   expect(job.status().status).toBe("error");
   expect(job.status().stage).toContain("Bluetooth");
+});
 
-  const other = fakeProcess();
-  const second = new PadJob(() => other);
-  second.start();
-  expect(second.cancel()).toBe(true);
-  other.emit("close", null, "SIGTERM");
-  expect(second.status().stage).toContain("cancelled");
-  expect(second.status().status).toBe("error");
-  expect(second.cancel()).toBe(false);
+test("a sync can be stopped while waiting for the power cycle", () => {
+  const child = fakeProcess();
+  const next = fakeProcess();
+  const children = [child, next];
+  const job = new PadJob(() => children.shift()!);
+  expect(job.start().cancellable).toBe(true);
+  child.stdout.write("Waiting for the Sleep Pad advertisement; power cycle it now\n");
+  expect(job.status().cancellable).toBe(true);
+
+  expect(job.cancel()).toBe(true);
+  expect(child.killed).toBe(true);
+  expect(job.status()).toMatchObject({
+    status: "idle",
+    stage: "Sleep Pad sync stopped.",
+    cancellable: false,
+  });
+  // The stopped process exiting later must not turn the stop into a failure.
+  child.emit("close", null, "SIGTERM");
+  expect(job.status().status).toBe("idle");
+  expect(job.cancel()).toBe(false);
+  expect(job.start().status).toBe("running");
+});
+
+test("a sync cannot be stopped once the pad connects", () => {
+  const child = fakeProcess();
+  const job = new PadJob(() => child);
+  job.start();
+  child.stdout.write("Connected; sending identification request\n");
+  expect(job.status().cancellable).toBe(false);
+  expect(job.cancel()).toBe(false);
+  expect(child.killed).toBe(false);
+  expect(job.status().status).toBe("running");
+  // Shutting down the server still stops the script.
+  job.close();
+  expect(child.killed).toBe(true);
 });
 
 test("a failed launch cannot overwrite a subsequent job on close", () => {

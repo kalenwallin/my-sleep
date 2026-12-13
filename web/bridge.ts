@@ -304,8 +304,9 @@ export function bridge(): Plugin {
             return;
           }
           if (req.url === "/pad-cancel") {
+            const cancelled = padJob.cancel();
             res.setHeader("Content-Type", "application/json");
-            res.end(JSON.stringify({ cancelled: padJob.cancel() }));
+            res.end(JSON.stringify({ ...padJob.status(), cancelled }));
             return;
           }
           const nights = req.url === "/pad-nights" ? cached() : await load();
@@ -463,8 +464,10 @@ export function bridge(): Plugin {
               return send(startPad());
             case "/withings/pad-status":
               return send(padJob.status());
-            case "/withings/pad-cancel":
-              return send({ cancelled: padJob.cancel() });
+            case "/withings/pad-cancel": {
+              const cancelled = padJob.cancel();
+              return send({ ...padJob.status(), cancelled });
+            }
             case "/withings/connect": {
               if (account) return send({ error: "Disconnect your existing account first." }, 400);
               let text = "";

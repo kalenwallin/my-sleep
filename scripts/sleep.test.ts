@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { normalize, report, trends, stats, parse, merge, day, demo } from "../mobile/src/sleep";
+import { normalize, report, trends, stats, parse, merge, trim, day, demo } from "../mobile/src/sleep";
 import { download } from "../web/bridge";
 import { readArchive } from "../web/archive";
 import { deflateRawSync } from "node:zlib";
@@ -24,7 +24,9 @@ test("duration, missing readings and awake time", () => {
   expect(s.hr).toBe(51);
   expect(s.rr).toBe(15);
   expect(s.snore).toBeNaN();
-  expect(s.efficiency).toBeCloseTo(66.67);
+  // The awake minute before sleep onset is trimmed away.
+  expect(n.start).toBe(start + 60);
+  expect(s.efficiency).toBe(100);
 });
 test("calendar window excludes selected night and days before the baseline", () => {
   const ns = [night(start), night(start - 30 * day + 1200), night(start - 31 * day)];
@@ -142,19 +144,19 @@ test("Withings archive import matches session bounds and fills mat vitals", () =
     }),
   );
   expect(rest).toHaveLength(0);
-  expect(n.start).toBe(start);
-  expect(n.minutes).toHaveLength(16);
+  // Awake minutes 0 and 15 fall outside sleep onset and the final wake.
+  expect(n.start).toBe(start + 60);
+  expect(n.minutes).toHaveLength(14);
   const s = stats(n);
-  expect(s.counts).toEqual([2, 1, 1, 2]);
+  expect(s.counts).toEqual([0, 1, 1, 2]);
   expect(n.minutes.filter((m) => m.stage === -1)).toHaveLength(10);
   expect(s.total).toBe(4);
   expect(s.hr).toBe(54.25);
   expect(s.rr).toBe(16);
   expect(s.snore).toBe(2);
-  expect(n.minutes[15].hr).toBeUndefined();
-  expect(n.minutes[3].mvt_score).toBe(2);
-  // Quality 0 and saturated 255 readings are dropped.
-  expect(n.minutes.slice(0, 4).map((m) => m.sdnn)).toEqual([undefined, 48, undefined, 60]);
+  expect(n.minutes[2].mvt_score).toBe(2);
+  // Saturated 255 readings are dropped.
+  expect(n.minutes.slice(0, 3).map((m) => m.sdnn)).toEqual([48, undefined, 60]);
   expect(() => readArchive(zip({ "raw_bed_sleep-state.csv": stage.split("\n")[0] }))).toThrow(
     "no Withings mat sleep",
   );
@@ -162,4 +164,15 @@ test("Withings archive import matches session bounds and fills mat vitals", () =
   expect(() => readArchive(zip({ "raw_bed_sleep-state.csv": "start,duration,value\nx,[,[" }))).toThrow(
     "not a readable Withings archive",
   );
+});
+
+test("nights drop awake minutes before sleep onset and after the final wake", () => {
+  const stage = (s: number) => ({ stage: s });
+  const night = { start: 1_700_000_000, minutes: [0, 0, -1, 1, 0, 2, 3, 0, 0].map(stage) };
+  const [trimmed] = merge([night]);
+  expect(trimmed.start).toBe(night.start + 3 * 60);
+  expect(trimmed.minutes.map((m) => m.stage)).toEqual([1, 0, 2, 3]);
+  expect(trim(trimmed)).toBe(trimmed);
+  const awake = { start: 1_700_000_000, minutes: [0, 0].map(stage) };
+  expect(trim(awake)).toBe(awake);
 });

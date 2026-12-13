@@ -16,6 +16,15 @@ import {
   Smartphone,
   FileArchive,
   Power,
+  Target,
+  Upload,
+  CircleCheck,
+  Link2,
+  Copy,
+  Check,
+  Trash2,
+  LoaderCircle,
+  CircleStop,
 } from "lucide-react";
 import type { PadStatus } from "../../pad";
 import {
@@ -41,6 +50,7 @@ const db = new Dexie("MySleep");
 db.version(1).stores({ recordings: "start" });
 const records = db.table<Night, number>("recordings");
 const samples: Night[] = demo();
+const callback = "http://localhost:3014/withings/callback";
 type Status = {
   connected: boolean;
   paired: boolean;
@@ -423,6 +433,7 @@ function App() {
     [error, warn] = useState(""),
     [code, pair] = useState(""),
     [goal, target] = useState(480),
+    [copied, copy] = useState(false),
     [pad, setPad] = useState<PadStatus>({ status: "idle", stage: "" });
   const modal = useRef<HTMLDialogElement>(null),
     padModal = useRef<HTMLDialogElement>(null),
@@ -499,6 +510,14 @@ function App() {
       setPad({ status: "error", stage: e instanceof Error ? e.message : "Could not start sync" });
     }
   }
+  async function stopPad() {
+    try {
+      const status: PadStatus = await api("pad-cancel");
+      setPad(status);
+    } catch (e) {
+      setPad({ status: "error", stage: e instanceof Error ? e.message : "Could not stop sync" });
+    }
+  }
   useEffect(() => {
     void run(async () => {
       target(Number(localStorage.getItem("goal")) || 480);
@@ -553,8 +572,17 @@ function App() {
               </button>
             )}
             <button onClick={() => void openPad()}>
-              <Power />
-              {pad.status === "running" ? "Syncing Sleep Pad…" : "Sync Sleep Pad"}
+              {pad.status === "running" ? (
+                <>
+                  <LoaderCircle className="spin" />
+                  Syncing pad…
+                </>
+              ) : (
+                <>
+                  <Power />
+                  Sync Sleep Pad
+                </>
+              )}
             </button>
             <button onClick={() => modal.current?.showModal()}>
               <Settings2 />
@@ -578,17 +606,27 @@ function App() {
           <Last key={ns[idx].start} ns={ns.slice(idx)} goal={goal} />
         )}
       </main>
-      <dialog ref={modal}>
+      <dialog ref={modal} className="data">
         <div className="between">
-          <h2>Sleep data</h2>
-          <button aria-label="Close" onClick={() => modal.current?.close()}>
+          <div>
+            <h2>Sleep data</h2>
+            <small>Goal, imports, and connected devices</small>
+          </div>
+          <button className="close" aria-label="Close" onClick={() => modal.current?.close()}>
             <X />
           </button>
         </div>
         {error && <p role="alert">{error}</p>}
-        <label>
-          Nightly goal{" "}
+        <section className="row">
+          <span className="tile">
+            <Target />
+          </span>
+          <label htmlFor="goal">
+            <b>Nightly goal</b>
+            <small>Used for your sleep score and trends</small>
+          </label>
           <select
+            id="goal"
             value={goal}
             onChange={(e) => {
               target(+e.target.value);
@@ -601,150 +639,217 @@ function App() {
               </option>
             ))}
           </select>
-        </label>
-        <h3>
-          <FileArchive /> Withings archive
-        </h3>
-        <p>
-          Request a copy in{" "}
-          <a
-            href="https://account.withings.com/export/user_select"
-            target="_blank"
-            rel="noreferrer"
-          >
-            Withings → Save my data
-          </a>{" "}
-          and download it from the email. While MySleep runs, it imports <code>data_….zip</code>{" "}
-          archives from Downloads on this Mac.
-        </p>
-        {mac.last && (
+        </section>
+        <section>
+          <div className="row">
+            <span className="tile">
+              <FileArchive />
+            </span>
+            <div>
+              <b>Import data</b>
+              <small>Withings archive or MySleep JSON</small>
+            </div>
+            <label className="upload">
+              <Upload />
+              Choose file
+              <input
+                type="file"
+                accept=".zip,.json,application/zip,application/json"
+                disabled={busy}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void run(() => upload(f));
+                  e.target.value = "";
+                }}
+              />
+            </label>
+          </div>
           <p>
-            Last import · {mac.last.file} · {mac.last.nights}{" "}
-            {mac.last.nights === 1 ? "night" : "nights"} ·{" "}
-            {new Date(mac.last.at).toLocaleString("en-US", {
-              month: "short",
-              day: "numeric",
-              hour: "numeric",
-              minute: "2-digit",
-            })}
+            Request a copy in{" "}
+            <a
+              href="https://account.withings.com/export/user_select"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Withings → Save my data
+            </a>{" "}
+            and download it from the email. While MySleep runs, it imports <code>data_….zip</code>{" "}
+            archives from Downloads on this Mac.
           </p>
-        )}
-        {mac.problem && <p role="alert">{mac.problem}</p>}
-        <label className="upload">
-          Choose archive or JSON
-          <input
-            type="file"
-            accept=".zip,.json,application/zip,application/json"
-            disabled={busy}
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void run(() => upload(f));
-              e.target.value = "";
-            }}
-          />
-        </label>
+          {mac.last && (
+            <div className="status">
+              <CircleCheck />
+              <div>
+                <b>{mac.last.file}</b>
+                <small>
+                  Last import · {mac.last.nights} {mac.last.nights === 1 ? "night" : "nights"} ·{" "}
+                  <span>
+                    {new Date(mac.last.at).toLocaleString("en-US", {
+                      month: "short",
+                      day: "numeric",
+                      hour: "numeric",
+                      minute: "2-digit",
+                    })}
+                  </span>
+                </small>
+              </div>
+            </div>
+          )}
+          {mac.problem && <p role="alert">{mac.problem}</p>}
+        </section>
         {linked && (
-          <>
-            <p>
-              Enable private phone access over Tailscale on port 8454 while this server is running.
-            </p>
-            <button disabled={busy} onClick={() => run(async () => pair((await api("pair")).code))}>
-              <Smartphone />
-              Pair Android
-            </button>
-            {code && <p>Enter {code} on your phone within 5 minutes.</p>}
-          </>
+          <section>
+            <div className="row">
+              <span className="tile">
+                <Smartphone />
+              </span>
+              <div>
+                <b>Android phone</b>
+                <small>Private access over Tailscale on port 8454 while this server runs</small>
+              </div>
+              <button
+                disabled={busy}
+                onClick={() => run(async () => pair((await api("pair")).code))}
+              >
+                {code ? "New code" : "Pair"}
+              </button>
+            </div>
+            {code && (
+              <p className="pin">
+                <strong>{code}</strong>
+                Enter on your phone within 5 minutes
+              </p>
+            )}
+          </section>
         )}
-        {connected ? (
-          <p>Your Mac also syncs with the Withings API when you open MySleep.</p>
-        ) : (
-          <details>
-            <summary>
-              Withings API · requires Withings+ <ChevronDown />
-            </summary>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const keys = Object.fromEntries(new FormData(e.currentTarget));
-                void run(async () => {
-                  location.assign((await api("connect", keys)).url);
-                });
+        <section>
+          {connected ? (
+            <div className="row">
+              <span className="tile">
+                <Link2 />
+              </span>
+              <div>
+                <b>Withings API</b>
+                <small>Your Mac also syncs when you open MySleep</small>
+              </div>
+              <span className="badge">Connected</span>
+            </div>
+          ) : (
+            <details>
+              <summary className="row">
+                <span className="tile">
+                  <Link2 />
+                </span>
+                <div>
+                  <b>Withings API</b>
+                  <small>Automatic sync · requires Withings+</small>
+                </div>
+                <ChevronDown />
+              </summary>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const keys = Object.fromEntries(new FormData(e.currentTarget));
+                  void run(async () => {
+                    location.assign((await api("connect", keys)).url);
+                  });
+                }}
+              >
+                <p>
+                  Create a personal app in the{" "}
+                  <a
+                    href="https://developer.withings.com/dashboard/"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Withings developer dashboard
+                  </a>{" "}
+                  and register this callback URL.
+                </p>
+                <div className="copy">
+                  <code>{callback}</code>
+                  <button
+                    type="button"
+                    aria-label="Copy callback URL"
+                    title="Copy"
+                    onClick={() =>
+                      void navigator.clipboard.writeText(callback).then(() => {
+                        copy(true);
+                        setTimeout(() => copy(false), 1500);
+                      })
+                    }
+                  >
+                    {copied ? <Check /> : <Copy />}
+                  </button>
+                </div>
+                <input required name="client_id" placeholder="Client ID" aria-label="Client ID" />
+                <input
+                  required
+                  type="password"
+                  name="client_secret"
+                  autoComplete="off"
+                  placeholder="Client secret"
+                  aria-label="Client secret"
+                />
+                <small>
+                  Credentials stay on this Mac. MySleep requests activity access for sleep data.
+                </small>
+                <button className="active" disabled={busy}>
+                  Continue to Withings
+                </button>
+              </form>
+            </details>
+          )}
+        </section>
+        {(!sample || connected) && (
+          <footer>
+            {!sample && (
+              <button
+                onClick={() => {
+                  const a = document.createElement("a");
+                  a.download = "mysleep.json";
+                  a.href = URL.createObjectURL(
+                    new Blob([JSON.stringify(ns)], { type: "application/json" }),
+                  );
+                  a.click();
+                  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+                }}
+              >
+                <ArrowDownToLine />
+                Export nights
+              </button>
+            )}
+            <button
+              className="danger"
+              disabled={busy}
+              onClick={() => {
+                if (
+                  confirm(
+                    (connected ? "Disconnect Withings, revoke" : "Revoke") +
+                      " phone pairing and clear all MySleep nights on this Mac and browser?",
+                  )
+                )
+                  void run(async () => {
+                    await api("disconnect");
+                    await records.clear();
+                    update({ connected: false, paired: false, nights: 0 });
+                    set(samples);
+                    select(0);
+                    pair("");
+                    modal.current?.close();
+                  });
               }}
             >
-              <p>
-                Create a personal app in the{" "}
-                <a
-                  href="https://developer.withings.com/dashboard/"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Withings developer dashboard
-                </a>{" "}
-                and register this callback URL.
-              </p>
-              <code>http://localhost:3014/withings/callback</code>
-              <p>Credentials stay on this Mac. MySleep requests activity access for sleep data.</p>
-              <input required name="client_id" placeholder="Client ID" aria-label="Client ID" />
-              <input
-                required
-                type="password"
-                name="client_secret"
-                autoComplete="off"
-                placeholder="Client secret"
-                aria-label="Client secret"
-              />
-              <button className="active" disabled={busy}>
-                Continue to Withings
-              </button>
-            </form>
-          </details>
-        )}
-        {(!sample || connected) && <hr />}
-        {!sample && (
-          <button
-            onClick={() => {
-              const a = document.createElement("a");
-              a.download = "mysleep.json";
-              a.href = URL.createObjectURL(
-                new Blob([JSON.stringify(ns)], { type: "application/json" }),
-              );
-              a.click();
-              setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-            }}
-          >
-            <ArrowDownToLine />
-            Export nights
-          </button>
-        )}
-        {(!sample || connected) && (
-          <button
-            disabled={busy}
-            onClick={() => {
-              if (
-                confirm(
-                  (connected ? "Disconnect Withings, revoke" : "Revoke") +
-                    " phone pairing and clear all MySleep nights on this Mac and browser?",
-                )
-              )
-                void run(async () => {
-                  await api("disconnect");
-                  await records.clear();
-                  update({ connected: false, paired: false, nights: 0 });
-                  set(samples);
-                  select(0);
-                  pair("");
-                  modal.current?.close();
-                });
-            }}
-          >
-            {connected ? "Disconnect & clear data" : "Clear data"}
-          </button>
+              <Trash2 />
+              {connected ? "Disconnect & clear data" : "Clear data"}
+            </button>
+          </footer>
         )}
       </dialog>
       <dialog ref={padModal}>
         <div className="between">
           <h2>Sleep Pad sync</h2>
-          <button aria-label="Close" onClick={() => padModal.current?.close()}>
+          <button className="close" aria-label="Close" onClick={() => padModal.current?.close()}>
             <X />
           </button>
         </div>
@@ -755,6 +860,11 @@ function App() {
           <p>Keep the pad and Mac nearby. The display updates when the import completes.</p>
         )}
         {pad.status === "error" && <p role="alert">Sleep Pad sync could not be confirmed.</p>}
+        {pad.status === "running" && pad.cancellable && (
+          <button onClick={() => void stopPad()}>
+            <CircleStop /> Stop sync
+          </button>
+        )}
         {pad.status !== "running" && (
           <button onClick={() => void openPad()}>
             <Power /> {pad.status === "error" ? "Try again" : "Sync Sleep Pad"}
