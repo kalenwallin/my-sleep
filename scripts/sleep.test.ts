@@ -1,5 +1,15 @@
 import { expect, test } from "bun:test";
-import { normalize, report, trends, stats, parse, merge, trim, day, demo } from "../mobile/src/sleep";
+import {
+  normalize,
+  report,
+  trends,
+  stats,
+  parse,
+  merge,
+  trim,
+  day,
+  demo,
+} from "../mobile/src/sleep";
 import { download } from "../web/bridge";
 import { readArchive } from "../web/archive";
 import { deflateRawSync } from "node:zlib";
@@ -161,9 +171,9 @@ test("Withings archive import matches session bounds and fills mat vitals", () =
     "no Withings mat sleep",
   );
   expect(() => readArchive(Buffer.from("not a zip"))).toThrow("Choose a Withings archive");
-  expect(() => readArchive(zip({ "raw_bed_sleep-state.csv": "start,duration,value\nx,[,[" }))).toThrow(
-    "not a readable Withings archive",
-  );
+  expect(() =>
+    readArchive(zip({ "raw_bed_sleep-state.csv": "start,duration,value\nx,[,[" })),
+  ).toThrow("not a readable Withings archive");
 });
 
 test("nights drop awake minutes before sleep onset and after the final wake", () => {
@@ -175,4 +185,58 @@ test("nights drop awake minutes before sleep onset and after the final wake", ()
   expect(trim(trimmed)).toBe(trimmed);
   const awake = { start: 1_700_000_000, minutes: [0, 0].map(stage) };
   expect(trim(awake)).toBe(awake);
+});
+
+test("interruptions count awake spells between sleep, excluding edges and unknown minutes", () => {
+  const s = stats({
+    start,
+    minutes: [0, 1, 2, 3, 0, 0, 1, -1, 2, 15, 0, 3, 0].map((stage) => ({ stage })),
+  });
+  expect([s.awakenings, s.awake, s.longest]).toEqual([2, 3, 3]);
+  const gap = stats({ start, minutes: [1, -1, 1, 2].map((stage) => ({ stage })) });
+  expect([gap.awakenings, gap.awake, gap.longest]).toEqual([0, 0, 2]);
+});
+test("respiratory averages exclude awake, zero and missing samples and missing nights", () => {
+  const n = {
+    start,
+    minutes: [
+      { stage: 1, rr: 14.2 },
+      { stage: 0, rr: 20 },
+      { stage: 1, rr: 0 },
+      { stage: 1 },
+      { stage: 2, rr: 15.4 },
+    ],
+  };
+  expect(stats(n).rr).toBeCloseTo(14.8);
+  const m = trends([n, night(start - day)], 7).metrics.find((m) => m.name === "Respiratory rate")!;
+  expect(m.value).toBe("14.8 br/min");
+  expect(m.data[0]).toBeNaN();
+  expect(stats(night(start)).rr).toBeNaN();
+});
+test("naps survive export and repeated sync without duplicating sessions or changing score or debt", () => {
+  const main = night(start, 420),
+    nap = night(start + 12 * 3600, 30),
+    second = night(start + 16 * 3600, 20);
+  const ns = merge([nap, main, second, night(start + 3600, 60)]);
+  expect(ns[0].naps).toEqual([nap, second]);
+  const restored = parse(JSON.parse(JSON.stringify(ns)));
+  expect(merge([...restored, ...ns, nap])).toEqual(ns);
+  expect(stats(ns[0]).napMinutes).toBe(50);
+  expect(report(ns).score).toBe(report([main]).score);
+  expect(trends(ns, 7).metrics[0].value).toBe("1h 0m");
+  expect(trends(ns, 7).metrics.find((m) => m.name === "Naps")?.value).toBe("50m");
+  expect(() => parse([{ ...main, naps: [{ start, minutes: [{ stage: 42 }] }] }])).toThrow();
+});
+test("shorter session becomes a nap when main sleep arrives later", () => {
+  const main = night(start),
+    nap = night(start + 13 * 3600, 30);
+  expect(merge([...merge([nap]), main])[0].naps).toEqual([nap]);
+  const [n] = normalize(
+    [main, nap].map((n) => ({
+      state: 1,
+      startdate: n.start,
+      enddate: n.start + n.minutes.length * 60,
+    })),
+  );
+  expect(n.naps).toEqual([nap]);
 });

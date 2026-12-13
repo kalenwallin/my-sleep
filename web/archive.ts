@@ -133,6 +133,7 @@ export function archive(file: (name: string) => string | undefined): Night[] {
     .filter(([a, b]) => b > a);
   const nights = merge(
     normalize(segments)
+      .flatMap(({ start, minutes, naps = [] }) => [{ start, minutes }, ...naps])
       .map((n) => clip(n, windows))
       .filter((n) => n.minutes.some((m) => m.stage >= 1 && m.stage <= 5)),
   );

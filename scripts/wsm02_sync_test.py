@@ -6,6 +6,7 @@ from pathlib import Path
 
 from wsm02_sync import (
     decode_intervals,
+    inspect_intervals,
     nights_from_capture,
     nights_from_rows,
     parse_challenge,
@@ -31,6 +32,16 @@ class Wsm02SyncTest(unittest.TestCase):
         mac_out, challenge_out = parse_challenge(bytes([len(mac)]) + mac + bytes([16]) + challenge)
         self.assertEqual(mac_out, mac)
         self.assertEqual(challenge_out, challenge)
+
+    def test_inspection_checks_repeated_intervals_and_both_ends_of_tail(self):
+        frame = bytes.fromhex(interval_frame(1_800_000_000, 2))
+        changed = bytearray(frame)
+        changed[-52] = changed[-1] = 1
+        self.assertEqual(inspect_intervals([frame, changed]), {
+            "records": 2, "distinct_timestamps": 1, "nonzero_tails": 1,
+            "nonzero_offsets": [10, 61],
+        })
+        self.assertEqual(decode_intervals([frame]), decode_intervals([changed]))
 
     def test_interval_decode_and_hr_rr_scaling(self):
         rows = decode_intervals([interval_frame(1_800_000_000, 2, 453, 153)])

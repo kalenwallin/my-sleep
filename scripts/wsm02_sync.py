@@ -88,9 +88,8 @@ def parse_probe(value):
     return {"vid": vid, "pid": pid, "bootloader": bootloader, "firmware": firmware}
 
 
-def decode_intervals(frames):
-    """Decode observed 0x0813 records. HR/RR scaling is validated only by plausibility so far."""
-    rows = []
+def interval_values(frames):
+    """Yield the 62-byte interval payloads without persisting raw frames."""
     for raw in frames:
         frame = bytes.fromhex(raw) if isinstance(raw, str) else bytes(raw)
         if len(frame) < 9:
@@ -102,10 +101,27 @@ def decode_intervals(frames):
         for kind, value in values:
             if kind != 0x0813 or len(value) != 62:
                 continue
-            timestamp = struct.unpack_from(">I", value, 0)[0]
-            stage, hr10, rr10 = struct.unpack_from(">HHH", value, 4)
-            rows.append((timestamp, stage, hr10, rr10))
-    return sorted(rows)
+            yield value
+
+
+def decode_intervals(frames):
+    """HR/RR scaling is validated only by plausibility so far."""
+    return sorted(struct.unpack_from(">IHHH", value) for value in interval_values(frames))
+
+
+def inspect_intervals(frames):
+    """Aggregate every payload, including repeat timestamps, without disclosing readings."""
+    timestamps = set()
+    offsets = set()
+    records = nonzero = 0
+    for value in interval_values(frames):
+        records += 1
+        timestamps.add(value[:4])
+        if any(value[10:]):
+            nonzero += 1
+            offsets.update(i for i in range(10, 62) if value[i])
+    return {"records": records, "distinct_timestamps": len(timestamps),
+            "nonzero_tails": nonzero, "nonzero_offsets": sorted(offsets)}
 
 
 def nights_from_rows(rows):
@@ -354,12 +370,22 @@ def main():
         help="Use the config's power off/on URLs before waiting for BLE",
     )
     parser.add_argument("--output", type=Path, help="Also write a MySleep JSON export")
+    parser.add_argument("--inspect", type=Path, nargs="+",
+                        help="Summarize unused bytes in saved interval batches offline")
     parser.add_argument("--convert", type=Path, help="Convert an existing raw batch without BLE")
     parser.add_argument("--no-import", action="store_true")
     parser.add_argument(
         "--import-url", default="http://localhost:3014/withings/local-import"
     )
     args = parser.parse_args()
+    if args.inspect:
+        summary = inspect_intervals(
+            frame for path in args.inspect for frame in json.loads(path.read_text())["frames"]
+        )
+        if not summary["records"]:
+            raise SystemExit("No supported interval records found")
+        print(json.dumps(summary))
+        return
     if args.convert:
         nights = nights_from_capture(args.convert)
         if not nights:

@@ -6,6 +6,9 @@ import {
   Moon,
   ChartNoAxesCombined,
   HeartPulse,
+  Wind,
+  AlarmClock,
+  Sun,
   Activity,
   ChevronDown,
   Settings2,
@@ -38,6 +41,10 @@ import {
   clock,
   wake,
   reading,
+  breaths,
+  respiratoryRate,
+  stats,
+  trendReading,
   trends,
   order,
   colors,
@@ -289,6 +296,31 @@ function Last({ ns, goal }: { ns: Night[]; goal: number }) {
       </article>
       <article className="half">
         <h3>
+          <Wind color="#47decd" /> Respiratory rate
+          <b>
+            {breaths(s.rr)} <small>avg asleep</small>
+          </b>
+        </h3>
+        <Chart data={a.map(respiratoryRate)} color="#47decd" labels={times} format={breaths} />
+      </article>
+      <article className="half">
+        <h3>
+          <AlarmClock /> Sleep interruptions
+        </h3>
+        <div className="sleep-facts">
+          <div>
+            Awakenings <b>{s.awakenings}</b>
+          </div>
+          <div>
+            Time awake during sleep <b>{duration(s.awake)}</b>
+          </div>
+          <div>
+            Longest uninterrupted sleep <b>{duration(s.longest)}</b>
+          </div>
+        </div>
+      </article>
+      <article className="half">
+        <h3>
           <Activity />
           Movement
         </h3>
@@ -311,6 +343,27 @@ function Last({ ns, goal }: { ns: Night[]; goal: number }) {
         </div>
         {ticks}
       </article>
+      {!!n.naps?.length && (
+        <article className="full">
+          <h3>
+            <Sun /> Naps{" "}
+            <b>
+              {duration(s.napMinutes)} <small>asleep</small>
+            </b>
+          </h3>
+          <div className="sleep-facts">
+            {n.naps.map((nap) => (
+              <div key={nap.start}>
+                {clock(nap.start)} – {clock(wake(nap))}
+                <b>{duration(stats(nap).total)}</b>
+              </div>
+            ))}
+          </div>
+          <small>
+            Separate sessions on this wake date. The score and sleep debt use main sleep only.
+          </small>
+        </article>
+      )}
       <article className="full">
         <h3>
           <ChartNoAxesCombined />
@@ -325,11 +378,12 @@ function Last({ ns, goal }: { ns: Night[]; goal: number }) {
             </tr>
           </thead>
           <tbody>
-            {(["total", "efficiency", "hr"] as const).map((k, j) => {
-              const fmt = (v: number) => (j ? reading(v, ["", "%", "bpm"][j]) : duration(v));
+            {(["total", "efficiency", "hr", "rr"] as const).map((k, j) => {
+              const fmt = (v: number) =>
+                k === "rr" ? breaths(v) : j ? reading(v, ["", "%", "bpm"][j]) : duration(v);
               return (
                 <tr key={k}>
-                  <td>{["Time asleep", "Efficiency", "Heart rate"][j]}</td>
+                  <td>{["Time asleep", "Efficiency", "Heart rate", "Respiratory rate"][j]}</td>
                   <td>{fmt(s[k])}</td>
                   <td>{fmt(avg(k))}</td>
                 </tr>
@@ -364,7 +418,7 @@ function Trends({ ns, goal }: { ns: Night[]; goal: number }) {
         </div>
       </div>
       <div className="layout">
-        {metrics.map((m, i) => (
+        {metrics.map((m) => (
           <article key={m.name} className="third">
             <h3>{m.name}</h3>
             <h2 style={{ color: m.color }}>{m.value}</h2>
@@ -373,26 +427,9 @@ function Trends({ ns, goal }: { ns: Night[]; goal: number }) {
               data={m.data}
               color={m.color}
               labels={recent.map((n) => date(n).slice(5))}
-              format={(v) =>
-                i === 1
-                  ? duration(v) + " from midnight"
-                  : i === 2 || i === 3
-                    ? reading(v, i === 2 ? "%" : "bpm")
-                    : duration(v)
-              }
+              format={(v) => trendReading(m.unit, v)}
             />
-            <small>
-              {
-                [
-                  "Minutes short",
-                  "Minutes from midnight",
-                  "Percent",
-                  "Beats per minute",
-                  "Minutes",
-                  "Minutes",
-                ][i]
-              }
-            </small>
+            <small>{m.unit}</small>
           </article>
         ))}
         <article className="full">
@@ -561,29 +598,16 @@ function App() {
             </button>
           </nav>
           <div className="actions">
-            {linked && (
+            {connected && (
               <button
-                title={connected ? "Sync Withings" : "Check Downloads for new archives"}
-                aria-label="Sync"
+                title="Sync Withings"
+                aria-label="Sync Withings"
                 disabled={busy}
                 onClick={() => run(() => refresh())}
               >
                 <RefreshCw />
               </button>
             )}
-            <button onClick={() => void openPad()}>
-              {pad.status === "running" ? (
-                <>
-                  <LoaderCircle className="spin" />
-                  Syncing pad…
-                </>
-              ) : (
-                <>
-                  <Power />
-                  Sync Sleep Pad
-                </>
-              )}
-            </button>
             <button onClick={() => modal.current?.showModal()}>
               <Settings2 />
               {connected ? "Withings" : sample ? "Connect Withings" : "Data & goal"}
@@ -640,6 +664,25 @@ function App() {
             ))}
           </select>
         </section>
+        <section className="row">
+          <span className="tile">
+            <Power />
+          </span>
+          <div>
+            <b>Sleep Pad</b>
+            <small>Unplug the pad only when prompted.</small>
+          </div>
+          <button onClick={() => void openPad()}>
+            {pad.status === "running" ? (
+              <>
+                <LoaderCircle className="spin" />
+                View progress
+              </>
+            ) : (
+              "Sync Sleep Pad"
+            )}
+          </button>
+        </section>
         <section>
           <div className="row">
             <span className="tile">
@@ -676,6 +719,16 @@ function App() {
             and download it from the email. While MySleep runs, it imports <code>data_….zip</code>{" "}
             archives from Downloads on this Mac.
           </p>
+          {linked && !connected && (
+            <button
+              className="check-downloads"
+              disabled={busy}
+              onClick={() => run(() => refresh())}
+            >
+              <RefreshCw />
+              Check Downloads for new archives
+            </button>
+          )}
           {mac.last && (
             <div className="status">
               <CircleCheck />

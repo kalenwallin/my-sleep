@@ -583,6 +583,9 @@ dialog > button {
   flex-shrink: 0;
   padding: 9px 14px;
 }
+.check-downloads {
+  margin-top: 12px;
+}
 .upload input {
   display: none;
 }
@@ -797,4 +800,19 @@ code {
   .data .tile {
     display: none;
   }
+}
+.sleep-facts {
+  display: grid;
+  gap: 14px;
+  margin: 16px 0;
+}
+.sleep-facts > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  color: var(--dim);
+}
+.sleep-facts b {
+  color: #eef5ff;
 }

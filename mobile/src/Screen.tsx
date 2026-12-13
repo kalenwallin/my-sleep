@@ -40,6 +40,9 @@ import {
   duration,
   line,
   reading,
+  breaths,
+  respiratoryRate,
+  stats,
   formula,
 } from "./sleep";
 
@@ -49,27 +52,48 @@ const blue = "#84baff",
 const store = new File(Paths.document, "sleep.json");
 const host = process.env.EXPO_PUBLIC_MY_SLEEP_URL;
 const initial: Night[] = demo();
-const State = createContext({ nights: initial, goal: 480, save: (_n: Night[], _g: number) => {} });
+/** When nights last came from the Mac: null if never, 0 if before sync times were saved. */
+type Synced = number | null;
+const State = createContext({
+  nights: initial,
+  goal: 480,
+  synced: null as Synced,
+  save: (_n: Night[], _g: number, _s?: Synced) => {},
+});
 export function Provider({ children }: { children: ReactNode }) {
   const [nights, setNights] = useState(initial),
-    [goal, setGoal] = useState(480);
+    [goal, setGoal] = useState(480),
+    [synced, setSynced] = useState<Synced>(null),
+    [ready, setReady] = useState(false);
   useEffect(() => {
-    if (store.exists)
-      store
-        .text()
-        .then((t) => {
-          const v = JSON.parse(t);
-          setNights(v.nights.length ? parse(v.nights) : initial);
-          setGoal(v.goal);
-        })
-        .catch(() => Alert.alert("Could not open saved nights"));
+    if (!store.exists) {
+      setReady(true);
+      return;
+    }
+    store
+      .text()
+      .then(async (t) => {
+        const v = JSON.parse(t);
+        setNights(v.nights.length ? parse(v.nights) : initial);
+        setGoal(v.goal);
+        // Older builds saved no sync time, but saved nights plus a Mac pairing mean a past sync.
+        const paired =
+          v.synced === undefined &&
+          v.nights.length &&
+          (await SecureStore.getItemAsync("mac").catch(() => null));
+        setSynced(v.synced ?? (paired ? 0 : null));
+      })
+      .catch(() => Alert.alert("Could not open saved nights"))
+      .finally(() => setReady(true));
   }, []);
-  function save(ns: Night[], g: number) {
-    store.write(JSON.stringify({ nights: ns === initial ? [] : ns, goal: g }));
+  function save(ns: Night[], g: number, s = synced) {
+    store.write(JSON.stringify({ nights: ns === initial ? [] : ns, goal: g, synced: s }));
     setGoal(g);
     setNights(ns);
+    setSynced(s);
   }
-  return <State.Provider value={{ nights, goal, save }}>{children}</State.Provider>;
+  if (!ready) return null;
+  return <State.Provider value={{ nights, goal, synced, save }}>{children}</State.Provider>;
 }
 function T({
   children,
@@ -356,6 +380,61 @@ function NightView({ ns, goal }: { ns: Night[]; goal: number }) {
         </Row>
       </Card>
       <Card>
+        <Row>
+          <T bold size={17}>
+            Respiratory rate
+          </T>
+          <T color={colors[3]}>{breaths(s.rr)} avg asleep</T>
+        </Row>
+        <Graph
+          data={a.map(respiratoryRate)}
+          color={colors[3]}
+          inspection={{ night: n, format: (m) => breaths(respiratoryRate(m)) }}
+        />
+        <Row>
+          <T color={muted}>{clock(n.start)}</T>
+          <T color={muted}>{clock(wake(n))}</T>
+        </Row>
+      </Card>
+      <Card>
+        <T bold size={17}>
+          Sleep interruptions
+        </T>
+        <Row>
+          <T>Awakenings</T>
+          <T bold>{s.awakenings}</T>
+        </Row>
+        <Row>
+          <T>Time awake during sleep</T>
+          <T bold>{duration(s.awake)}</T>
+        </Row>
+        <Row>
+          <T>Longest uninterrupted sleep</T>
+          <T bold>{duration(s.longest)}</T>
+        </Row>
+      </Card>
+      {!!n.naps?.length && (
+        <Card>
+          <Row>
+            <T bold size={17}>
+              Naps
+            </T>
+            <T color={blue}>{duration(s.napMinutes)} asleep</T>
+          </Row>
+          {n.naps.map((nap) => (
+            <Row key={nap.start}>
+              <T>
+                {clock(nap.start)} – {clock(wake(nap))}
+              </T>
+              <T bold>{duration(stats(nap).total)}</T>
+            </Row>
+          ))}
+          <T color={muted}>
+            Separate sessions on this wake date. The score and sleep debt use main sleep only.
+          </T>
+        </Card>
+      )}
+      <Card>
         <T size={17} bold>
           Movement
         </T>
@@ -392,11 +471,12 @@ function NightView({ ns, goal }: { ns: Night[]; goal: number }) {
           30-day comparison
         </T>
         <T color={muted}>Night / average of {count} prior nights</T>
-        {(["total", "efficiency", "hr"] as const).map((k, i) => {
-          const fmt = (v: number) => (i ? reading(v, ["", "%", "bpm"][i]) : duration(v));
+        {(["total", "efficiency", "hr", "rr"] as const).map((k, i) => {
+          const fmt = (v: number) =>
+            k === "rr" ? breaths(v) : i ? reading(v, ["", "%", "bpm"][i]) : duration(v);
           return (
             <Row key={k}>
-              <T>{["Asleep", "Efficiency", "Heart"][i]}</T>
+              <T>{["Asleep", "Efficiency", "Heart", "Breathing"][i]}</T>
               <T color={blue}>
                 {fmt(s[k])} / {fmt(avg(k))}
               </T>
@@ -564,13 +644,15 @@ function NightPicker({
   );
 }
 export default function Screen({ trend = false }: { trend?: boolean }) {
-  const { nights, goal, save } = useContext(State);
+  const { nights, goal, synced, save } = useContext(State);
   const [i, select] = useState(0),
     [days, range] = useState(30),
     [settings, show] = useState(false),
     [code, type] = useState(""),
     [busy, loading] = useState(false),
-    [pad, setPad] = useState<PadStatus>({ status: "idle", stage: "" });
+    [pad, setPad] = useState<PadStatus>({ status: "idle", stage: "" }),
+    // A failed Mac request brings back the pairing code field, in case the Mac was re-paired.
+    [failed, fail] = useState(false);
   const sample = nights === initial,
     idx = Math.min(i, nights.length - 1),
     n = nights[idx];
@@ -593,10 +675,15 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
         data = body.nights;
         type("");
       }
-      save(merge([...(sample ? [] : nights), ...parse(data)]), goal);
+      const merged = merge([...(sample ? [] : nights), ...parse(data)]);
+      if (source !== "file") {
+        save(merged, goal, Date.now());
+        fail(false);
+      } else save(merged, goal);
       select(0);
       show(false);
     } catch (e) {
+      if (source !== "file") fail(true);
       Alert.alert("Could not load nights", String(e));
     } finally {
       loading(false);
@@ -609,6 +696,7 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
       type("");
       setPad(status);
     } catch (e) {
+      fail(true);
       setPad({ status: "error", stage: String(e) });
       Alert.alert("Could not start Sleep Pad sync", String(e));
     }
@@ -621,18 +709,6 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
     }
   }
   const loadPadNights = useEffectEvent(() => sync("pad-nights"));
-  useEffect(() => {
-    if (!settings || pad.status !== "idle") return;
-    let active = true;
-    void macRequest("pad-status")
-      .then((status: PadStatus) => {
-        if (active && status.status === "running") setPad(status);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [settings, pad.status]);
   useEffect(() => {
     if (pad.status !== "running" || !pad.startedAt) return;
     let active = true;
@@ -672,44 +748,62 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
             <T size={18} bold>
               Withings on your Mac
             </T>
-            <T color={muted}>
-              Connect Withings in MySleep on your Mac. Enable phone sync there and enter the code
-              once. Keep Tailscale connected to sync.
-            </T>
-            <TextInput
-              value={code}
-              onChangeText={type}
-              placeholder="Pairing code"
-              placeholderTextColor={muted}
-              keyboardType="number-pad"
-              style={{
-                fontFamily: "Ubuntu_400Regular",
-                color: white,
-                padding: 12,
-                backgroundColor: "#07142b",
-                borderRadius: 12,
-              }}
-            />
+            {synced !== null && (
+              <T color={blue}>
+                Synced with Mac{synced ? ` · ${new Date(synced).toLocaleString()}` : ""}
+              </T>
+            )}
+            {(synced === null || failed) && (
+              <>
+                <T color={muted}>
+                  Connect Withings in MySleep on your Mac. Enable phone sync there and enter the
+                  code once. Keep Tailscale connected to sync.
+                </T>
+                <TextInput
+                  value={code}
+                  onChangeText={type}
+                  placeholder="Pairing code"
+                  placeholderTextColor={muted}
+                  keyboardType="number-pad"
+                  style={{
+                    fontFamily: "Ubuntu_400Regular",
+                    color: white,
+                    padding: 12,
+                    backgroundColor: "#07142b",
+                    borderRadius: 12,
+                  }}
+                />
+              </>
+            )}
             {busy ? (
               <T>Loading nights…</T>
             ) : (
               <>
                 <B
-                  label="Sync from Mac"
+                  label={synced === null ? "Sync from Mac" : "Sync Again"}
                   on
                   disabled={pad.status === "running"}
-                  press={() => sync()}
+                  press={() => {
+                    if (synced === null) return void sync();
+                    Alert.alert("Sync Again", "Choose a source", [
+                      { text: "Cancel", style: "cancel" },
+                      { text: "Sync Sleep Pad", onPress: () => void startPad() },
+                      { text: "Sync from Mac", onPress: () => void sync() },
+                    ]);
+                  }}
                 />
                 <B
                   label="Import sleep JSON"
                   disabled={pad.status === "running"}
                   press={() => sync("file")}
                 />
-                <B
-                  label={pad.status === "running" ? "Syncing Sleep Pad…" : "Sync Sleep Pad"}
-                  disabled={pad.status === "running"}
-                  press={() => void startPad()}
-                />
+                {synced === null && (
+                  <B
+                    label={pad.status === "running" ? "Syncing Sleep Pad…" : "Sync Sleep Pad"}
+                    disabled={pad.status === "running"}
+                    press={() => void startPad()}
+                  />
+                )}
                 {pad.status === "running" && pad.cancellable && (
                   <B label="Stop Sleep Pad sync" press={() => void stopPad()} />
                 )}
@@ -726,13 +820,17 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
             {!sample && (
               <B
                 label="Clear phone data"
+                disabled={busy || pad.status === "running"}
                 press={() =>
                   Alert.alert("Remove saved nights and unpair?", undefined, [
                     { text: "Cancel" },
                     {
                       text: "Clear",
                       onPress: () => {
-                        save(initial, goal);
+                        save(initial, goal, null);
+                        fail(false);
+                        type("");
+                        setPad({ status: "idle", stage: "" });
                         select(0);
                         void SecureStore.deleteItemAsync("mac");
                       },
@@ -757,7 +855,7 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
             <T color={muted}>
               {recent.length} nights · {date(recent[0])} – {date(n)}
             </T>
-            {metrics.map((m, j) => (
+            {metrics.map((m) => (
               <Card key={m.name}>
                 <T bold size={17}>
                   {m.name}
@@ -767,18 +865,7 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
                 </T>
                 <T color={muted}>{m.note}</T>
                 <Graph data={m.data} color={m.color} />
-                <T color={muted}>
-                  {
-                    [
-                      "Minutes short",
-                      "Minutes from midnight",
-                      "Percent",
-                      "Beats per minute",
-                      "Minutes",
-                      "Minutes",
-                    ][j]
-                  }
-                </T>
+                <T color={muted}>{m.unit}</T>
               </Card>
             ))}
             <Card>

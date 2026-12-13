@@ -7,7 +7,8 @@ export type Minute = {
   /** Heart rate variability (SDNN, ms). Only archives provide it. */
   sdnn?: number;
 };
-export type Night = { start: number; minutes: Minute[] };
+export type Session = { start: number; minutes: Minute[] };
+export type Night = Session & { naps?: Session[] };
 export const vitals = ["hr", "rr", "snoring", "mvt_score", "sdnn"] as const;
 export type Segment = {
   startdate: number;
@@ -59,41 +60,61 @@ export function trim(n: Night): Night {
   if (first === 0 && last === n.minutes.length - 1) return n;
   return { start: n.start + first * 60, minutes: n.minutes.slice(first, last + 1) };
 }
-export function merge(ns: Night[]) {
-  const byDate = new Map<number, Night>();
-  for (const night of ns) {
-    const n = trim(night);
-    const key = calendar(n);
-    if ((byDate.get(key)?.minutes.length ?? 0) <= n.minutes.length) byDate.set(key, n);
+// Keep one calendar entry per wake date, with separate, non-overlapping sessions.
+// Prefer the longest recording, breaking ties in favor of the latest import.
+export function merge(ns: Night[]): Night[] {
+  const byDate = new Map<number, Session[]>();
+  for (const { start, minutes, naps = [] } of ns) {
+    for (const session of [{ start, minutes }, ...naps]) {
+      const n = trim(session);
+      if (!n.minutes.some(isSleep)) continue;
+      const key = calendar(n);
+      const bucket = byDate.get(key) ?? [];
+      bucket.push(n);
+      byDate.set(key, bucket);
+    }
   }
-  return [...byDate.values()].sort((a, b) => b.start - a.start);
+  const result: Night[] = [];
+  for (const bucket of byDate.values()) {
+    const kept: Session[] = [];
+    for (const n of bucket.reverse().sort((a, b) => b.minutes.length - a.minutes.length)) {
+      if (!kept.some((other) => other.start < wake(n) && n.start < wake(other))) kept.push(n);
+    }
+    const [main, ...naps] = kept;
+    result.push(naps.length ? { ...main, naps: naps.sort((a, b) => a.start - b.start) } : main);
+  }
+  return result.sort((a, b) => b.start - a.start);
 }
 export function parse(data: unknown): Night[] {
   const raw = data as { body?: { series?: Segment[] }; series?: Segment[] };
   const series = raw?.body?.series ?? raw?.series;
   if (Array.isArray(series)) return normalize(series);
+  const valid = (n: Session) =>
+    Number.isSafeInteger(n?.start) &&
+    n.start > 0 &&
+    n.start < 1e10 &&
+    Array.isArray(n.minutes) &&
+    n.minutes.length > 0 &&
+    n.minutes.length <= 1440 &&
+    n.minutes.every(
+      (m) =>
+        Number.isInteger(m?.stage) &&
+        m.stage >= -1 &&
+        m.stage <= 15 &&
+        vitals.every((k) => !(k in m) || Number.isFinite(m[k])),
+    );
   if (
     !Array.isArray(data) ||
     !data.length ||
     !data.every(
       (n: Night) =>
-        Number.isSafeInteger(n?.start) &&
-        n.start > 0 &&
-        n.start < 1e10 &&
-        Array.isArray(n.minutes) &&
-        n.minutes.length > 0 &&
-        n.minutes.length <= 1440 &&
-        n.minutes.every(
-          (m) =>
-            Number.isInteger(m?.stage) &&
-            m.stage >= -1 &&
-            m.stage <= 15 &&
-            vitals.every((k) => !(k in m) || Number.isFinite(m[k])),
-        ),
+        valid(n) && (n.naps === undefined || (Array.isArray(n.naps) && n.naps.every(valid))),
     )
   )
     throw Error("Choose a MySleep export or Withings Sleep v2 Get JSON.");
-  return merge(data);
+  const result = merge(data);
+  if (!result.length) throw Error("No sleep sessions found.");
+  return result;
 }
 export function normalize(series: Segment[]) {
   const nights: Night[] = [];
@@ -135,20 +156,55 @@ export function normalize(series: Segment[]) {
   if (!result.length) throw Error("No recorded mat sleep found in this file or date range.");
   return result;
 }
+export function respiratoryRate(m: Minute) {
+  return m.rr != null && m.rr > 0 ? m.rr : NaN;
+}
+export function breaths(value: number) {
+  return Number.isFinite(value) ? value.toFixed(1) + " br/min" : "—";
+}
 export function stats(n: Night) {
+  let awakenings = 0,
+    longest = 0,
+    run = 0,
+    awake = 0,
+    awakeSinceSleep = false;
+  // Only explicitly awake minutes between sleep periods count. Gaps break a
+  // continuous stretch but are not evidence of an awakening.
+  for (const m of trim(n).minutes) {
+    if (isSleep(m)) {
+      awakeSinceSleep = false;
+      longest = Math.max(longest, ++run);
+      continue;
+    }
+    if (m.stage === 0) {
+      if (!awakeSinceSleep && longest) awakenings++;
+      awakeSinceSleep = true;
+      awake++;
+    }
+    run = 0;
+  }
+  const napMinutes = (n.naps ?? []).reduce(
+    (sum, nap) => sum + nap.minutes.filter(isSleep).length,
+    0,
+  );
+
   const asleep = n.minutes.filter(isSleep);
   const total = asleep.length,
     efficiency = (100 * total) / n.minutes.length;
   const time = new Date(n.start * 1000);
   const bed = ((time.getHours() + 12) % 24) * 60 + time.getMinutes() - 720;
   const hr = mean(asleep.map((m) => m.hr!)),
-    rr = mean(asleep.map((m) => m.rr!));
+    rr = mean(asleep.map(respiratoryRate));
   const counts = stages.map((_, i) => n.minutes.filter((m) => m.stage === i).length);
   const snore = n.minutes.some((m) => m.snoring != null)
     ? n.minutes.reduce((s, m) => s + (m.snoring ?? 0), 0) / 60
     : NaN;
   return {
     total,
+    awakenings,
+    awake,
+    longest,
+    napMinutes,
     efficiency,
     bed,
     hr,
@@ -205,6 +261,7 @@ export function trends(ns: Night[], days: number, goal = 480) {
   const metrics = [
     {
       name: "Sleep debt",
+      unit: "Minutes short",
       value: duration(debt),
       data: rows.map((r) => Math.max(0, goal - r.total)),
       note: "Total nightly shortfall · " + duration(goal) + " goal",
@@ -212,6 +269,7 @@ export function trends(ns: Night[], days: number, goal = 480) {
     },
     {
       name: "Bedtime consistency",
+      unit: "Minutes from midnight",
       value: "±" + duration(Math.sqrt(mean(rows.map((r) => (r.bed - beds) ** 2)))),
       data: rows.map((r) => r.bed),
       note: "Standard deviation of bedtimes",
@@ -219,6 +277,7 @@ export function trends(ns: Night[], days: number, goal = 480) {
     },
     {
       name: "Sleep efficiency",
+      unit: "Percent",
       value: Math.round(mean(rows.map((r) => r.efficiency))) + "%",
       data: rows.map((r) => r.efficiency),
       note: "Asleep / time in bed",
@@ -226,18 +285,44 @@ export function trends(ns: Night[], days: number, goal = 480) {
     },
     {
       name: "Resting heart rate",
+      unit: "Beats per minute",
       value: reading(mean(rows.map((r) => r.hr)), "bpm"),
       data: rows.map((r) => r.hr),
       note: "Estimated by mean sleeping pulse",
       color: "#ff839f",
     },
     ...(["deep", "rem"] as const).map((k, i) => ({
+      unit: "Minutes",
       name: i ? "REM sleep" : "Deep sleep",
       value: duration(mean(rows.map((r) => r[k]))),
       data: rows.map((r) => r[k]),
       note: "Average per recorded night",
       color: colors[i + 2],
     })),
+    {
+      name: "Respiratory rate",
+      unit: "Breaths per minute",
+      value: breaths(mean(rows.map((r) => r.rr))),
+      data: rows.map((r) => r.rr),
+      note: "Mean sleeping rate · nights with readings",
+      color: "#47decd",
+    },
+    {
+      name: "Awakenings",
+      unit: "Awakenings",
+      value: mean(rows.map((r) => r.awakenings)).toFixed(1),
+      data: rows.map((r) => r.awakenings),
+      note: "Average per main sleep session",
+      color: colors[0],
+    },
+    {
+      name: "Naps",
+      unit: "Minutes",
+      value: duration(rows.reduce((sum, r) => sum + r.napMinutes, 0)),
+      data: rows.map((r) => r.napMinutes),
+      note: "Total sleep outside the main session",
+      color: colors[1],
+    },
   ];
   const groups = [false, true].map((w) => {
     const a = rows.filter((v) => v.weekend === w);
@@ -249,6 +334,23 @@ export function trends(ns: Night[], days: number, goal = 480) {
     };
   });
   return { metrics, groups, recent };
+}
+export function trendReading(unit: string, v: number) {
+  if (!Number.isFinite(v)) return "—";
+  switch (unit) {
+    case "Minutes from midnight":
+      return duration(v) + " from midnight";
+    case "Percent":
+      return reading(v, "%");
+    case "Beats per minute":
+      return reading(v, "bpm");
+    case "Breaths per minute":
+      return breaths(v);
+    case "Awakenings":
+      return String(v);
+    default:
+      return duration(v);
+  }
 }
 export const reading = (v: number, u: string) =>
   Number.isFinite(v) ? Math.round(v) + " " + u : "—";
@@ -301,6 +403,13 @@ export function demo() {
         mvt_score: rand() > (stage === 0 ? 0.58 : 0.94) ? Math.floor(rand() * 220) : 0,
       };
     });
-    return { start: d.getTime() / 1000, minutes };
+    const start = d.getTime() / 1000;
+    return {
+      start,
+      minutes,
+      ...(i % 5 === 0
+        ? { naps: [{ start: start + 15 * 3600, minutes: minutes.slice(14, 39) }] }
+        : {}),
+    };
   });
 }
