@@ -1,0 +1,66 @@
+import json
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+from wsm02_sync import (
+    decode_intervals,
+    nights_from_capture,
+    nights_from_rows,
+    parse_challenge,
+    parse_tlvs,
+    tlv,
+    wpp,
+)
+
+
+def interval_frame(timestamp, stage, hr10=450, rr10=150):
+    value = struct.pack(">IHHH", timestamp, stage, hr10, rr10) + bytes(52)
+    return wpp(0x0808, tlv(0x0813, value)).hex()
+
+
+class Wsm02SyncTest(unittest.TestCase):
+    def test_wpp_and_challenge_parsing(self):
+        frame = wpp(0x0808, tlv(0x0808, struct.pack(">IH", 123, 4)))
+        self.assertEqual(frame[0], 1)
+        self.assertEqual(struct.unpack_from(">H", frame, 3)[0], len(frame) - 5)
+        self.assertEqual(parse_tlvs(frame[5:])[0][0], 0x0808)
+        mac = b"00:11:22:33:44:55"
+        challenge = bytes(range(16))
+        mac_out, challenge_out = parse_challenge(bytes([len(mac)]) + mac + bytes([16]) + challenge)
+        self.assertEqual(mac_out, mac)
+        self.assertEqual(challenge_out, challenge)
+
+    def test_interval_decode_and_hr_rr_scaling(self):
+        rows = decode_intervals([interval_frame(1_800_000_000, 2, 453, 153)])
+        self.assertEqual(rows, [(1_800_000_000, 2, 453, 153)])
+        nights = nights_from_rows(rows)
+        self.assertEqual(nights[0]["minutes"], [{"stage": 2, "hr": 45.3, "rr": 15.3}])
+
+    def test_empty_minutes_are_gaps_and_long_empty_runs_split_sessions(self):
+        start = 1_800_000_000
+        rows = [(start, 1, 450, 150)]
+        rows += [(start + 60, 15, 900, 300)]
+        rows += [(start + 120, 1, 450, 150)]
+        nights = nights_from_rows(rows)
+        self.assertEqual(len(nights), 1)
+        self.assertEqual(nights[0]["minutes"][1], {"stage": -1})
+
+        rows = [(start, 1, 450, 150)]
+        rows += [(start + (i + 1) * 60, 15, 900, 300) for i in range(61)]
+        rows += [(start + 62 * 60, 1, 450, 150)]
+        self.assertEqual(len(nights_from_rows(rows)), 2)
+
+    def test_capture_conversion(self):
+        capture = {"frames": [interval_frame(1_800_000_000, 1)]}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "capture.json"
+            path.write_text(json.dumps(capture))
+            nights = nights_from_capture(path)
+        self.assertEqual(nights[0]["start"], 1_800_000_000)
+        self.assertEqual(nights[0]["minutes"][0]["stage"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -12,9 +12,9 @@ import {
 } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { createServer } from "node:http";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import type { Plugin } from "vite";
-import { day, normalize, merge, type Night, type Segment } from "../mobile/src/sleep";
+import { day, normalize, merge, parse, type Night, type Segment } from "../mobile/src/sleep";
 import { readArchive } from "./archive";
 const redirect_uri = "http://localhost:3014/withings/callback";
 const downloads = homedir() + "/Downloads";
@@ -38,6 +38,38 @@ type Account = {
   phone?: string;
 };
 const dir = homedir() + "/.config/mysleep";
+const tailnetPort = "--https=8454";
+const phoneService = "http://127.0.0.1:3015";
+/**
+ * Background Serve config outlives this process, so a dev server that dies hard can't
+ * leave a stray foreground `tailscale serve` holding the port. The next start overwrites it.
+ */
+function startServe() {
+  return new Promise<void>((resolve, reject) =>
+    execFile(
+      "tailscale",
+      ["serve", "--bg", tailnetPort, phoneService],
+      { timeout: 15000 },
+      (error, stdout, stderr) => {
+        if (!error) return resolve();
+        const output = `${stderr}\n${stdout}`
+          .replace(/^\d{4}\/\d\d\/\d\d [\d:]{8} /gm, "")
+          .replace(/^try `tailscale.*$/gm, "")
+          .replace(/\s+/g, " ")
+          .trim();
+        reject(
+          Error(
+            "code" in error && error.code === "ENOENT"
+              ? "Could not find the tailscale command. Install the Tailscale CLI and try again."
+              : /listener already exists/.test(output)
+                ? "Another tailscale serve process holds port 8454. Stop it (see tailscale serve status) and try again."
+                : `Could not start Tailscale Serve on port 8454: ${output || error.message}`,
+          ),
+        );
+      },
+    ),
+  );
+}
 function read<T>(name: string, fallback: T): T {
   return existsSync(dir + "/" + name)
     ? JSON.parse(readFileSync(dir + "/" + name, "utf8"))
@@ -122,7 +154,8 @@ export function bridge(): Plugin {
       let pairing = "",
         until = 0,
         tries = 0,
-        serve: ChildProcess | undefined,
+        enabling: Promise<void> | undefined,
+        served = false,
         watcher: FSWatcher | undefined,
         timer: ReturnType<typeof setTimeout> | undefined,
         scanning: Promise<void> | undefined,
@@ -250,27 +283,62 @@ export function bridge(): Plugin {
           res.writeHead(502).end();
         }
       });
-      function enable() {
-        if (serve) return;
-        if (!service.listening) service.listen(3015, "127.0.0.1");
-        serve = spawn("tailscale", ["serve", "--https=8454", "http://127.0.0.1:3015"], {
-          stdio: "ignore",
-        });
-        serve.on("error", () => {
-          serve = undefined;
-        });
-        serve.on("exit", () => {
-          serve = undefined;
+      function listen() {
+        return new Promise<void>((resolve, reject) => {
+          if (service.listening) return resolve();
+          const fail = (e: NodeJS.ErrnoException) =>
+            reject(
+              e.code === "EADDRINUSE"
+                ? Error("Port 3015 is in use. Close the other MySleep server and try again.")
+                : e,
+            );
+          service.once("error", fail).listen(3015, "127.0.0.1", () => {
+            service.off("error", fail);
+            resolve();
+          });
         });
       }
-      service.on("error", () => {
-        serve?.kill();
+      function enable() {
+        return (enabling ??= listen()
+          .then(startServe)
+          .then(() => {
+            served = true;
+          })
+          .catch((e) => {
+            enabling = undefined;
+            throw e;
+          }));
+      }
+      // Synchronous so it also runs from process "exit", and so a Vite restart turns the
+      // old config off before the new server turns it back on.
+      function disable() {
+        enabling = undefined;
+        if (!served) return;
+        served = false;
+        try {
+          execFileSync("tailscale", ["serve", tailnetPort, "off"], {
+            stdio: "ignore",
+            timeout: 5000,
+          });
+        } catch {
+          // Already off.
+        }
+      }
+      service.on("error", () => {});
+      process.on("exit", disable);
+      // Vite runs a restarted config before closing the old server, so wait for the
+      // dev server to listen before taking port 3015 and the Serve config.
+      server.httpServer?.once("listening", () => {
+        if (phone && !closed)
+          enable().catch((e: Error) =>
+            server.config.logger.warn(`MySleep phone access: ${e.message}`, { timestamp: true }),
+          );
       });
-      if (phone) enable();
       void scan();
       server.httpServer?.on("close", () => {
         closed = true;
-        serve?.kill();
+        process.off("exit", disable);
+        disable();
         service.close();
         watcher?.close();
         clearTimeout(timer);
@@ -347,6 +415,16 @@ export function bridge(): Plugin {
               );
               return send(cached());
             }
+            case "/withings/local-import": {
+              let text = "";
+              for await (const chunk of req) {
+                text += chunk;
+                if (text.length > 2 ** 27)
+                  return send({ error: "This import is over 128 MB." }, 413);
+              }
+              keep(parse(JSON.parse(text)), "Sleep Pad Bluetooth");
+              return send(cached());
+            }
             case "/withings/connect": {
               if (account) return send({ error: "Disconnect your existing account first." }, 400);
               let text = "";
@@ -376,10 +454,7 @@ export function bridge(): Plugin {
             case "/withings/pair":
               if (!account && !cached().length)
                 throw Error("Import a Withings archive or connect Withings first.");
-              enable();
-              await new Promise((r) => setTimeout(r, 900));
-              if (!serve || !service.listening)
-                throw Error("Could not start Tailscale Serve on port 8454.");
+              await enable();
               pairing = String(randomInt(10000000, 100000000));
               tries = 0;
               until = Date.now() + 300000;
@@ -390,7 +465,7 @@ export function bridge(): Plugin {
               account = null;
               phone = undefined;
               pairing = "";
-              serve?.kill();
+              disable();
               service.close();
               for (const f of ["account", "nights", "phone"])
                 rmSync(dir + "/" + f, { force: true });

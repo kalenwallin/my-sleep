@@ -3,4 +3,6 @@ dist/
 .env*
 .tanstack/
 *.apk
+__pycache__/
+*.pyc
 .DS_Store

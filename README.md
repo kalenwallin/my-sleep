@@ -15,6 +15,23 @@ With Withings+, you can use the API instead. Create a personal Public API applic
 
 **Choose archive or JSON** also accepts a JSON response from [Withings Sleep v2 Get](https://developer.withings.com/api-reference/#operation/sleepv2-get) with a body.series array, or a MySleep export. The web export contains personal measurements in plain JSON. Keep it private.
 
+### Sleep Pad Bluetooth (experimental)
+
+`scripts/wsm02_sync.py` reads a WSM02 running stock firmware 6201 directly over authenticated Bluetooth LE. It does not modify firmware, Wi-Fi, account settings, or stored records. The observed `0x0808` response currently supplies minute-level sleep stages plus HR/RR; it does not supply the snoring, movement, or SDNN fields available in archives. HR/RR scaling still needs comparison with a current Withings report.
+
+The pad stops advertising after its startup window, so the current proof of concept requires a power cycle for each capture. Keep the bed empty, leave the reset button alone, and do not power cycle while a firmware update is in progress.
+
+Install [Bleak](https://github.com/hbldh/bleak) in a private virtual environment, then provide the macOS peripheral UUID and an owner-only association JSON containing `{"kl":"…"}` once:
+
+```sh
+python3 -m venv ~/.config/mysleep/wsm02-venv
+~/.config/mysleep/wsm02-venv/bin/pip install bleak
+~/.config/mysleep/wsm02-venv/bin/python scripts/wsm02_sync.py \
+  --peer 'COREBLUETOOTH-UUID' --association /private/path/to/association.json
+```
+
+Power cycle the pad when the script says it is waiting. A successful capture imports into the running MySleep server on loopback. The script saves the UUID and association key in `~/.config/mysleep/wsm02.json` with owner-only permissions, so later runs need no options. Keep that file and the association JSON private. Use `--output /path/to/nights.json` for a portable copy, or `--no-import` to capture without importing.
+
 ## Use the phone
 
 1. Install **MySleep-1.0-arm64.apk** on the Galaxy. Connect the phone and Mac to your Tailscale network.
