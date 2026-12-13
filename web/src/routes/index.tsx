@@ -6,7 +6,6 @@ import {
   Moon,
   ChartNoAxesCombined,
   HeartPulse,
-  Wind,
   Activity,
   ChevronDown,
   Settings2,
@@ -261,55 +260,46 @@ function Last({ ns, goal }: { ns: Night[]; goal: number }) {
           ))}
         </div>
       </article>
-      {(["hr", "rr"] as const).map((k, j) => {
-        const unit = j ? "br/min" : "bpm",
-          color = j ? colors[3] : "#ff89a9";
-        return (
-          <article className="half" key={k}>
-            <h3>
-              {j ? <Wind color={color} /> : <HeartPulse color={color} />}
-              {j ? "Respiratory rate" : "Heart rate"}
-              <b>
-                {reading(s[k], unit)} <small>avg asleep</small>
-              </b>
-            </h3>
-            <Chart
-              data={a.map((v) => v[k]!)}
-              color={color}
-              labels={times}
-              format={(v) => reading(v, unit)}
-            />
-          </article>
-        );
-      })}
+      <article className="half">
+        <h3>
+          <HeartPulse color="#ff89a9" />
+          Heart rate
+          <b>
+            {reading(s.hr, "bpm")} <small>avg asleep</small>
+          </b>
+        </h3>
+        <Chart
+          data={a.map((v) => v.hr!)}
+          color="#ff89a9"
+          labels={times}
+          format={(v) => reading(v, "bpm")}
+        />
+      </article>
       <article className="half">
         <h3>
           <Activity />
-          Snoring & movement
+          Movement
         </h3>
-        {(["snoring", "mvt_score"] as const).map((k, j) => (
-          <div key={k} className="events">
-            <div>{j ? "Movement" : "Snoring · " + duration(s.snore)}</div>
-            {a.some((v) => v[k] != null) ? (
-              <svg viewBox={"0 0 " + a.length + " 32"} preserveAspectRatio="none">
-                <path
-                  d={a
-                    .map((v, jj) =>
-                      v[k] ? "M" + jj + " 32v-" + (4 + (28 * v[k]!) / (j ? 255 : 60)) : "",
-                    )
-                    .join("")}
-                  stroke={j ? "#89aaff" : colors[0]}
-                  strokeWidth="1.5"
-                />
-              </svg>
-            ) : (
-              <small>Unavailable for this recording</small>
-            )}
-          </div>
-        ))}
+        <div className="events">
+          {a.some((v) => v.mvt_score != null) ? (
+            <svg viewBox={"0 0 " + a.length + " 32"} preserveAspectRatio="none">
+              <path
+                d={a
+                  .map((v, j) =>
+                    v.mvt_score ? "M" + j + " 32v-" + (4 + (28 * v.mvt_score) / 255) : "",
+                  )
+                  .join("")}
+                stroke="#89aaff"
+                strokeWidth="1.5"
+              />
+            </svg>
+          ) : (
+            <small>Unavailable for this recording</small>
+          )}
+        </div>
         {ticks}
       </article>
-      <article className="half">
+      <article className="full">
         <h3>
           <ChartNoAxesCombined />
           30-day comparison <small>{count} prior nights</small>

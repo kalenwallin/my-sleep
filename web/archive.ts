@@ -1,5 +1,5 @@
 import { inflateRawSync } from "node:zlib";
-import { merge, normalize, wake, type Night, type Segment } from "../mobile/src/sleep";
+import { merge, normalize, vitals, wake, type Night, type Segment } from "../mobile/src/sleep";
 
 // Withings "Save my data" archives: a flat .zip of CSV files. Mat rows hold a start time
 // plus JSON arrays of durations (seconds) and values, so each row covers one chunk of a night.
@@ -100,12 +100,18 @@ export function archive(file: (name: string) => string | undefined): Night[] {
   if (!stage.size) throw new Unreadable("This archive has no Withings mat sleep recordings.");
   // Archives leave respiratory-rate.csv empty and report breathing as chest movement rate.
   const rr = series(file("raw_bed_respiratory-rate.csv"));
-  const vitals = {
+  // Minutes with an HRV quality of 0 repeat stale or saturated SDNN values (up to 255).
+  const quality = series(file("raw_bed_HRV Quality score.csv"));
+  const sdnn = [...series(file("raw_bed_HR SD NN.csv"))].filter(
+    ([t, v]) => (!quality.size || (quality.get(t) ?? 0) > 0) && v >= 5 && v <= 250,
+  );
+  const readings = {
     hr: series(file("raw_bed_hr.csv")),
     rr: rr.size ? rr : series(file("raw_bed_Chest Movement Rate.csv")),
     // Snoring is a 0/1 flag per chunk. Sleep v2 Get reports seconds per minute.
     snoring: series(file("raw_bed_snoring.csv"), true),
     mvt_score: series(file("raw_bed_Movement score.csv")),
+    sdnn: new Map(sdnn),
   };
   const segments: Segment[] = [];
   for (const t of [...stage.keys()].sort((a, b) => a - b)) {
@@ -114,8 +120,8 @@ export function archive(file: (name: string) => string | undefined): Night[] {
     if (!s || s.enddate !== t || s.state !== state || t - s.startdate >= 3600)
       segments.push((s = { startdate: t, enddate: t, state }));
     s.enddate = t + 60;
-    for (const k of ["hr", "rr", "snoring", "mvt_score"] as const) {
-      const v = vitals[k].get(t);
+    for (const k of vitals) {
+      const v = readings[k].get(t);
       if (v != null) (s[k] ??= {})[t] = v;
     }
   }

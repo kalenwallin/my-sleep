@@ -43,6 +43,7 @@ test("same-day nap does not replace main sleep and invalid imports fail", () => 
   expect(merge([night(start), night(start + 12 * 3600, 30)])).toHaveLength(1);
   expect(() => parse({ body: { series: [] } })).toThrow();
   expect(() => parse([{ start, minutes: [{ stage: 99 }] }])).toThrow();
+  expect(() => parse([{ start, minutes: [{ stage: 1, sdnn: "48" }] }])).toThrow();
 });
 test("initial sync uses 24 hour windows, repeat sync deduplicates", async () => {
   const original = globalThis.fetch;
@@ -132,6 +133,8 @@ test("Withings archive import matches session bounds and fills mat vitals", () =
       "raw_bed_Chest Movement Rate.csv": rows([[0, [14, 15, 16, 17]]]),
       "raw_bed_snoring.csv": rows([[0, [0, 1, 1, 0]]]),
       "raw_bed_Movement score.csv": rows([[0, [5, 0, 0, 2]]]),
+      "raw_bed_HR SD NN.csv": rows([[0, [134, 48, 255, 60]]]),
+      "raw_bed_HRV Quality score.csv": rows([[0, [0, 90, 80, 70]]]),
       "sleep.csv":
         '﻿from,to,"light (s)","deep (s)","rem (s)","Night events"\n' +
         `${at(0)},${at(16)},60,60,120,"{""1"":[0]}"\n` +
@@ -150,6 +153,8 @@ test("Withings archive import matches session bounds and fills mat vitals", () =
   expect(s.snore).toBe(2);
   expect(n.minutes[15].hr).toBeUndefined();
   expect(n.minutes[3].mvt_score).toBe(2);
+  // Quality 0 and saturated 255 readings are dropped.
+  expect(n.minutes.slice(0, 4).map((m) => m.sdnn)).toEqual([undefined, 48, undefined, 60]);
   expect(() => readArchive(zip({ "raw_bed_sleep-state.csv": stage.split("\n")[0] }))).toThrow(
     "no Withings mat sleep",
   );

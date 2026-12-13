@@ -4,14 +4,17 @@ export type Minute = {
   rr?: number;
   snoring?: number;
   mvt_score?: number;
+  /** Heart rate variability (SDNN, ms). Only archives provide it. */
+  sdnn?: number;
 };
 export type Night = { start: number; minutes: Minute[] };
+export const vitals = ["hr", "rr", "snoring", "mvt_score", "sdnn"] as const;
 export type Segment = {
   startdate: number;
   enddate: number;
   state: number;
   model_id?: number;
-} & Partial<Record<"hr" | "rr" | "snoring" | "mvt_score", Record<string, number>>>;
+} & Partial<Record<(typeof vitals)[number], Record<string, number>>>;
 export const stages = ["Awake", "Light", "Deep", "REM"];
 export const colors = ["#ffb171", "#548dff", "#6158ec", "#47decd"];
 export const order = [0, 3, 1, 2];
@@ -74,9 +77,7 @@ export function parse(data: unknown): Night[] {
             Number.isInteger(m?.stage) &&
             m.stage >= -1 &&
             m.stage <= 15 &&
-            ["hr", "rr", "mvt_score", "snoring"].every(
-              (k) => !(k in m) || Number.isFinite(m[k as keyof Minute]),
-            ),
+            vitals.every((k) => !(k in m) || Number.isFinite(m[k])),
         ),
     )
   )
@@ -105,10 +106,16 @@ export function normalize(series: Segment[]) {
     while (n.minutes.length < Math.round((s.enddate - start) / 60)) n.minutes.push({ stage: -1 });
     for (let j = Math.round((s.startdate - start) / 60); j < n.minutes.length; j++)
       n.minutes[j].stage = s.state;
-    for (const key of ["hr", "rr", "snoring", "mvt_score"] as const) {
+    for (const key of vitals) {
       for (const [t, v] of Object.entries(s[key] ?? {})) {
         const m = n.minutes[Math.floor((+t - start) / 60)];
-        if (m && Number.isFinite(v) && v >= 0 && (!(key === "hr" || key === "rr") || v > 0))
+        // Zero is a real snoring or movement value but a missing reading for the rest.
+        if (
+          m &&
+          Number.isFinite(v) &&
+          v >= 0 &&
+          (key === "snoring" || key === "mvt_score" || v > 0)
+        )
           m[key] = v;
       }
     }

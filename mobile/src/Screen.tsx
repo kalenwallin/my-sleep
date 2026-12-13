@@ -297,57 +297,50 @@ function NightView({ ns, goal }: { ns: Night[]; goal: number }) {
           </Row>
         ))}
       </Card>
-      {(["hr", "rr"] as const).map((k, i) => (
-        <Card key={k}>
-          <Row>
-            <T bold size={17}>
-              {i ? "Respiratory rate" : "Heart rate"}
-            </T>
-            <T color={blue}>Avg {reading(s[k], i ? "br/min" : "bpm")}</T>
-          </Row>
-          <Graph
-            data={a.map((m) => m[k]!)}
-            color={i ? colors[3] : "#ff839f"}
-            inspection={{ night: n, format: (m) => sample(m[k], i ? "br/min" : "bpm") }}
-          />
-          <Row>
-            <T color={muted}>{clock(n.start)}</T>
-            <T color={muted}>{clock(wake(n))}</T>
-          </Row>
-        </Card>
-      ))}
+      <Card>
+        <Row>
+          <T bold size={17}>
+            Heart rate
+          </T>
+          <T color={blue}>Avg {reading(s.hr, "bpm")}</T>
+        </Row>
+        <Graph
+          data={a.map((m) => m.hr!)}
+          color="#ff839f"
+          inspection={{ night: n, format: (m) => sample(m.hr, "bpm") }}
+        />
+        <Row>
+          <T color={muted}>{clock(n.start)}</T>
+          <T color={muted}>{clock(wake(n))}</T>
+        </Row>
+      </Card>
       <Card>
         <T size={17} bold>
-          Snoring & movement
+          Movement
         </T>
-        {(["snoring", "mvt_score"] as const).map((k, i) => (
-          <View key={k} style={{ gap: 6 }}>
-            <T color={muted}>{i ? "Movement" : "Snoring  " + duration(s.snore)}</T>
-            {a.some((m) => m[k] != null) ? (
-              <Inspectable night={n} format={(m) => sample(m[k], i ? "/ 255" : "sec of 60")}>
-                <Svg
-                  width="100%"
-                  height={48}
-                  viewBox={"0 0 " + a.length + " 32"}
-                  preserveAspectRatio="none"
-                >
-                  <Rect width={a.length} height="32" fill="#0b1b36" />
-                  <Path
-                    d={a
-                      .map((m, j) =>
-                        m[k] ? "M" + j + " 32v-" + (4 + (28 * m[k]!) / (i ? 255 : 60)) : "",
-                      )
-                      .join("")}
-                    stroke={i ? blue : colors[0]}
-                    strokeWidth={2}
-                  />
-                </Svg>
-              </Inspectable>
-            ) : (
-              <T>Unavailable on this recording</T>
-            )}
-          </View>
-        ))}
+        {a.some((m) => m.mvt_score != null) ? (
+          <Inspectable night={n} format={(m) => sample(m.mvt_score, "/ 255")}>
+            <Svg
+              width="100%"
+              height={48}
+              viewBox={"0 0 " + a.length + " 32"}
+              preserveAspectRatio="none"
+            >
+              <Rect width={a.length} height="32" fill="#0b1b36" />
+              <Path
+                d={a
+                  .map((m, j) =>
+                    m.mvt_score ? "M" + j + " 32v-" + (4 + (28 * m.mvt_score) / 255) : "",
+                  )
+                  .join("")}
+                stroke={blue}
+                strokeWidth={2}
+              />
+            </Svg>
+          </Inspectable>
+        ) : (
+          <T>Unavailable on this recording</T>
+        )}
         <Row>
           <T color={muted}>{clock(n.start)}</T>
           <T color={muted}>{clock(wake(n))}</T>
