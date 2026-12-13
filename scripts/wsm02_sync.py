@@ -261,7 +261,26 @@ class Reader:
             return frames
 
 
-async def capture(peer, kl, count, hours, wait):
+def power_settings(value):
+    if not isinstance(value, dict):
+        raise ValueError("Power control must be a JSON object")
+    off, on = value.get("off"), value.get("on")
+    if not isinstance(off, str) or not isinstance(on, str):
+        raise ValueError("Power control needs off and on URLs")
+    if not off.startswith(("http://", "https://")) or not on.startswith(("http://", "https://")):
+        raise ValueError("Power control URLs must use HTTP or HTTPS")
+    seconds = value.get("seconds", 5)
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 3 <= seconds <= 60:
+        raise ValueError("Power-off seconds must be between 3 and 60")
+    return off, on, seconds
+
+
+def power_call(url):
+    with urllib.request.urlopen(url, timeout=20) as response:
+        response.read(4096)
+
+
+async def capture(peer, kl, count, hours, wait, power=None):
     from bleak import BleakScanner
 
     found = asyncio.Event()
@@ -275,8 +294,16 @@ async def capture(peer, kl, count, hours, wait):
 
     scanner = BleakScanner(detection_callback=detected)
     await scanner.start()
-    print("Waiting for the Sleep Pad advertisement", flush=True)
     try:
+        if power:
+            off, on, seconds = power_settings(power)
+            print("Turning the Sleep Pad off", flush=True)
+            power_call(off)
+            await asyncio.sleep(seconds)
+            print("Turning the Sleep Pad on", flush=True)
+            power_call(on)
+        else:
+            print("Waiting for the Sleep Pad advertisement; power cycle it now", flush=True)
         await asyncio.wait_for(found.wait(), timeout=wait)
     finally:
         await scanner.stop()
@@ -318,6 +345,11 @@ def main():
     parser.add_argument("--count", type=int, default=1000)
     parser.add_argument("--hours", type=int, default=24)
     parser.add_argument("--wait", type=int, default=600)
+    parser.add_argument(
+        "--power-cycle",
+        action="store_true",
+        help="Use the config's power off/on URLs before waiting for BLE",
+    )
     parser.add_argument("--output", type=Path, help="Also write a MySleep JSON export")
     parser.add_argument("--convert", type=Path, help="Convert an existing raw batch without BLE")
     parser.add_argument("--no-import", action="store_true")
@@ -348,13 +380,16 @@ def main():
     key = kl.encode("ascii")
     if len(key) != 32:
         raise SystemExit("The association key must contain 32 ASCII characters")
-    frames = asyncio.run(capture(peer, key, args.count, args.hours, args.wait))
+    power = config.get("power") if args.power_cycle else None
+    if args.power_cycle:
+        power_settings(power)
+    frames = asyncio.run(capture(peer, key, args.count, args.hours, args.wait, power))
     nights = nights_from_rows(decode_intervals(frames))
     if not nights:
         raise SystemExit("The capture contained no sleep sessions")
     write_private(
         args.config,
-        json.dumps({"peer": peer, "kl": kl}, indent=2) + "\n",
+        json.dumps({**config, "peer": peer, "kl": kl}, indent=2) + "\n",
     )
     if args.output:
         write_private(args.output, json.dumps(nights, indent=2) + "\n")
