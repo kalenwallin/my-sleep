@@ -15,7 +15,9 @@ import {
   ArrowDownToLine,
   Smartphone,
   FileArchive,
+  Power,
 } from "lucide-react";
+import type { PadStatus } from "../../pad";
 import {
   demo,
   parse,
@@ -420,8 +422,10 @@ function App() {
     [mac, update] = useState<Status>({ connected: false, paired: false, nights: 0 }),
     [error, warn] = useState(""),
     [code, pair] = useState(""),
-    [goal, target] = useState(480);
+    [goal, target] = useState(480),
+    [pad, setPad] = useState<PadStatus>({ status: "idle", stage: "" });
   const modal = useRef<HTMLDialogElement>(null),
+    padModal = useRef<HTMLDialogElement>(null),
     seen = useRef(0);
   const connected = mac.connected,
     linked = connected || mac.nights > 0;
@@ -460,11 +464,53 @@ function App() {
     update(await api("status"));
   }
   useEffect(() => {
+    if (pad.status !== "running" || !pad.startedAt) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      try {
+        const status: PadStatus = await api("pad-status");
+        if (!active) return;
+        if (status.status === "complete") {
+          await refresh("nights");
+          padModal.current?.close();
+        }
+        setPad(status);
+      } catch (e) {
+        if (active)
+          setPad({
+            status: "error",
+            stage: e instanceof Error ? e.message : "Sleep Pad sync failed",
+          });
+      }
+    }, 1000);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [pad]);
+  async function openPad() {
+    padModal.current?.showModal();
+    if (pad.status === "running") return;
+    setPad({ status: "running", stage: "Starting Sleep Pad sync…" });
+    try {
+      const status: PadStatus = await api("pad-sync");
+      setPad(status);
+    } catch (e) {
+      setPad({ status: "error", stage: e instanceof Error ? e.message : "Could not start sync" });
+    }
+  }
+  useEffect(() => {
     void run(async () => {
       target(Number(localStorage.getItem("goal")) || 480);
       const nights = await records.toArray();
       if (nights.length) set(merge(nights));
       if (location.search) history.replaceState(null, "", "/");
+      const currentPad: PadStatus = await api("pad-status").catch(() => ({
+        status: "idle",
+        stage: "",
+      }));
+      if (currentPad.status === "running")
+        setPad((prev) => (prev.status === "idle" ? currentPad : prev));
       await refresh();
     });
     // The Mac imports archives from Downloads on its own; pick them up on return to the tab.
@@ -506,6 +552,10 @@ function App() {
                 <RefreshCw />
               </button>
             )}
+            <button onClick={() => void openPad()}>
+              <Power />
+              {pad.status === "running" ? "Syncing Sleep Pad…" : "Sync Sleep Pad"}
+            </button>
             <button onClick={() => modal.current?.showModal()}>
               <Settings2 />
               {connected ? "Withings" : sample ? "Connect Withings" : "Data & goal"}
@@ -688,6 +738,26 @@ function App() {
             }}
           >
             {connected ? "Disconnect & clear data" : "Clear data"}
+          </button>
+        )}
+      </dialog>
+      <dialog ref={padModal}>
+        <div className="between">
+          <h2>Sleep Pad sync</h2>
+          <button aria-label="Close" onClick={() => padModal.current?.close()}>
+            <X />
+          </button>
+        </div>
+        <p aria-live="polite">
+          {pad.stage || "Start a sync, then power cycle the pad when prompted."}
+        </p>
+        {pad.status === "running" && (
+          <p>Keep the pad and Mac nearby. The display updates when the import completes.</p>
+        )}
+        {pad.status === "error" && <p role="alert">Sleep Pad sync could not be confirmed.</p>}
+        {pad.status !== "running" && (
+          <button onClick={() => void openPad()}>
+            <Power /> {pad.status === "error" ? "Try again" : "Sync Sleep Pad"}
           </button>
         )}
       </dialog>

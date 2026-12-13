@@ -5,8 +5,8 @@
   "scripts": {
     "dev": "vite --port 3014 --strictPort",
     "build": "vite build",
-    "check": "tsc --noEmit && oxlint src vite.config.ts bridge.ts archive.ts",
-    "format": "oxfmt src vite.config.ts bridge.ts archive.ts package.json tsconfig.json"
+    "check": "tsc --noEmit && oxlint src vite.config.ts bridge.ts archive.ts pad.ts",
+    "format": "oxfmt src vite.config.ts bridge.ts archive.ts pad.ts package.json tsconfig.json"
   },
   "dependencies": {
     "@fontsource/ubuntu": "^5.3.1",

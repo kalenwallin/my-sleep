@@ -16,6 +16,7 @@ import { execFile, execFileSync } from "node:child_process";
 import type { Plugin } from "vite";
 import { day, normalize, merge, parse, type Night, type Segment } from "../mobile/src/sleep";
 import { readArchive } from "./archive";
+import { PadJob } from "./pad";
 const redirect_uri = "http://localhost:3014/withings/callback";
 const downloads = homedir() + "/Downloads";
 // Withings names "Save my data" archives data_<initials>_<unix time>.zip.
@@ -258,16 +259,32 @@ export function bridge(): Plugin {
           syncing = undefined;
         }));
       }
+      const padJob = new PadJob();
+      function startPad() {
+        const current = padJob.status();
+        return current.status === "running" ? current : padJob.start();
+      }
       const service = createServer(async (req, res) => {
         res.setHeader("Cache-Control", "no-store");
         const auth = req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
-        if (req.url != "/sleep" || req.method !== "POST" || !auth) {
+        if (
+          !["/sleep", "/pad-sync", "/pad-status", "/pad-cancel", "/pad-nights"].includes(
+            req.url ?? "",
+          ) ||
+          req.method !== "POST" ||
+          !auth
+        ) {
           res.writeHead(403).end();
           return;
         }
         let token;
         if (auth !== phone) {
-          if (Date.now() > until || ++tries > 6 || auth !== pairing) {
+          if (
+            (req.url !== "/sleep" && req.url !== "/pad-sync") ||
+            Date.now() > until ||
+            ++tries > 6 ||
+            auth !== pairing
+          ) {
             res.writeHead(403).end();
             return;
           }
@@ -276,11 +293,27 @@ export function bridge(): Plugin {
           write("phone", { token });
         }
         try {
-          const nights = await load();
+          if (req.url === "/pad-sync") {
+            res.setHeader("Content-Type", "application/json");
+            res.end(JSON.stringify({ ...startPad(), token }));
+            return;
+          }
+          if (req.url === "/pad-status") {
+            res.setHeader("Content-Type", "application/json");
+            res.end(JSON.stringify(padJob.status()));
+            return;
+          }
+          if (req.url === "/pad-cancel") {
+            res.setHeader("Content-Type", "application/json");
+            res.end(JSON.stringify({ cancelled: padJob.cancel() }));
+            return;
+          }
+          const nights = req.url === "/pad-nights" ? cached() : await load();
           res.setHeader("Content-Type", "application/json");
           res.end(JSON.stringify({ nights, token }));
         } catch {
-          res.writeHead(502).end();
+          res.writeHead(502, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Could not complete the request on your Mac." }));
         }
       });
       function listen() {
@@ -339,6 +372,7 @@ export function bridge(): Plugin {
         closed = true;
         process.off("exit", disable);
         disable();
+        padJob.close();
         service.close();
         watcher?.close();
         clearTimeout(timer);
@@ -425,6 +459,12 @@ export function bridge(): Plugin {
               keep(parse(JSON.parse(text)), "Sleep Pad Bluetooth");
               return send(cached());
             }
+            case "/withings/pad-sync":
+              return send(startPad());
+            case "/withings/pad-status":
+              return send(padJob.status());
+            case "/withings/pad-cancel":
+              return send({ cancelled: padJob.cancel() });
             case "/withings/connect": {
               if (account) return send({ error: "Disconnect your existing account first." }, 400);
               let text = "";

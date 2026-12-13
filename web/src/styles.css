@@ -102,6 +102,7 @@ summary {
 }
 .actions {
   justify-self: end;
+  flex-wrap: wrap;
 }
 nav,
 .switch {

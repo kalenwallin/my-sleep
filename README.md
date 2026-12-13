@@ -32,6 +32,8 @@ python3 -m venv ~/.config/mysleep/wsm02-venv
 
 Power cycle the pad when the script says it is waiting. A successful capture imports into the running MySleep server on loopback. The script saves the UUID and association key in `~/.config/mysleep/wsm02.json` with owner-only permissions, so later runs need no options. Keep that file and the association JSON private. Use `--output /path/to/nights.json` for a portable copy, or `--no-import` to capture without importing.
 
+Both clients also provide **Sync Sleep Pad**. Start it, then unplug the pad for five seconds and plug it back in when prompted. The website and Android app show authentication and capture progress, import the new records, and refresh the displayed night. Android uses the same Tailscale pairing as **Sync from Mac**. The job runs on the Mac, so keep MySleep and Tailscale running.
+
 ## Use the phone
 
 1. Install **MySleep-1.0-arm64.apk** on the Galaxy. Connect the phone and Mac to your Tailscale network.

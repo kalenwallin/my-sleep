@@ -1,5 +1,12 @@
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
-import { useEffect, useState, createContext, useContext, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useState,
+  createContext,
+  useContext,
+  type ReactNode,
+} from "react";
 import {
   Image,
   Modal,
@@ -90,12 +97,24 @@ function T({
     </Text>
   );
 }
-function B({ label, press, on = false }: { label: string; press: () => void; on?: boolean }) {
+function B({
+  label,
+  press,
+  on = false,
+  disabled = false,
+}: {
+  label: string;
+  press: () => void;
+  on?: boolean;
+  disabled?: boolean;
+}) {
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
       onPress={press}
-      style={[css.btn, on && { backgroundColor: "#285bd2" }]}
+      style={[css.btn, on && { backgroundColor: "#285bd2" }, disabled && css.disabled]}
     >
       <T medium>{label}</T>
     </Pressable>
@@ -111,6 +130,27 @@ type Inspection = {
   night: Night;
   format: (minute: Night["minutes"][number]) => string;
 };
+type PadStatus = {
+  status: "idle" | "running" | "complete" | "error";
+  stage: string;
+  startedAt?: number;
+  finishedAt?: number;
+};
+
+async function macRequest(path: string, code = "") {
+  if (!host) throw Error("No Mac URL configured for this build.");
+  const auth = code.trim() || (await SecureStore.getItemAsync("mac"));
+  if (!auth) throw Error("Enter the pairing code shown on your Mac.");
+  const res = await fetch(host + "/" + path, {
+    method: "POST",
+    headers: { Authorization: "Bearer " + auth },
+  });
+  if (res.status === 403) throw Error("Check the pairing code on your Mac.");
+  if (!res.ok) throw Error("Could not complete the request on your Mac.");
+  const { token, ...body } = await res.json();
+  if (token) await SecureStore.setItemAsync("mac", token);
+  return body;
+}
 
 function Inspectable({ night, format, children }: Inspection & { children: ReactNode }) {
   const length = night.minutes.length;
@@ -528,16 +568,17 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
     [days, range] = useState(30),
     [settings, show] = useState(false),
     [code, type] = useState(""),
-    [busy, loading] = useState(false);
+    [busy, loading] = useState(false),
+    [pad, setPad] = useState<PadStatus>({ status: "idle", stage: "" });
   const sample = nights === initial,
     idx = Math.min(i, nights.length - 1),
     n = nights[idx];
   const { metrics, groups, recent } = trends(nights, days, goal);
-  async function sync(file = false) {
+  async function sync(source: "sleep" | "file" | "pad-nights" = "sleep") {
     loading(true);
     try {
       let data;
-      if (file) {
+      if (source === "file") {
         const pick = await Picker.getDocumentAsync({ copyToCacheDirectory: true });
         if (pick.canceled) return;
         const f = new File(pick.assets[0].uri);
@@ -547,16 +588,7 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
           f.delete();
         }
       } else {
-        if (!host) throw Error("No Mac URL configured for this build.");
-        const token = await SecureStore.getItemAsync("mac");
-        if (!code && !token) throw Error("Enter the pairing code shown on your Mac.");
-        const res = await fetch(host + "/sleep", {
-          method: "POST",
-          headers: { Authorization: "Bearer " + (code.trim() || token) },
-        });
-        if (!res.ok) throw Error("Check the pairing code and Withings connection on your Mac.");
-        const body = await res.json();
-        if (body.token) await SecureStore.setItemAsync("mac", body.token);
+        const body = await macRequest(source, source === "sleep" ? code : "");
         data = body.nights;
         type("");
       }
@@ -569,6 +601,50 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
       loading(false);
     }
   }
+  async function startPad() {
+    setPad({ status: "running", stage: "Contacting your Mac…" });
+    try {
+      const status = await macRequest("pad-sync", code);
+      type("");
+      setPad(status);
+    } catch (e) {
+      setPad({ status: "error", stage: String(e) });
+      Alert.alert("Could not start Sleep Pad sync", String(e));
+    }
+  }
+  const loadPadNights = useEffectEvent(() => sync("pad-nights"));
+  useEffect(() => {
+    if (!settings || pad.status !== "idle") return;
+    let active = true;
+    void macRequest("pad-status")
+      .then((status: PadStatus) => {
+        if (active && status.status === "running") setPad(status);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [settings, pad.status]);
+  useEffect(() => {
+    if (pad.status !== "running" || !pad.startedAt) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      try {
+        const status: PadStatus = await macRequest("pad-status");
+        if (!active) return;
+        setPad(status);
+        if (status.status === "complete") await loadPadNights();
+        if (status.status === "error")
+          Alert.alert("Sleep Pad sync failed", status.stage || "Existing nights are unchanged.");
+      } catch (e) {
+        if (active) setPad({ status: "error", stage: String(e) });
+      }
+    }, 1000);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [pad]);
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: "#07142b" }}>
       <View style={{ paddingHorizontal: 17, paddingVertical: 8 }}>
@@ -610,8 +686,24 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
               <T>Loading nights…</T>
             ) : (
               <>
-                <B label="Sync from Mac" on press={() => sync()} />
-                <B label="Import sleep JSON" press={() => sync(true)} />
+                <B
+                  label="Sync from Mac"
+                  on
+                  disabled={pad.status === "running"}
+                  press={() => sync()}
+                />
+                <B
+                  label="Import sleep JSON"
+                  disabled={pad.status === "running"}
+                  press={() => sync("file")}
+                />
+                <B
+                  label={pad.status === "running" ? "Syncing Sleep Pad…" : "Sync Sleep Pad"}
+                  disabled={pad.status === "running"}
+                  press={() => void startPad()}
+                />
+                {pad.status === "running" && <T color={blue}>{pad.stage}</T>}
+                {pad.status === "error" && <T color={colors[0]}>{pad.stage}</T>}
               </>
             )}
             <Row>
