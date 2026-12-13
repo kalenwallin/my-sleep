@@ -2,6 +2,7 @@ import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import { useEffect, useState, createContext, useContext, type ReactNode } from "react";
 import {
   Image,
+  Modal,
   Text,
   View,
   ScrollView,
@@ -365,6 +366,162 @@ function NightView({ ns, goal }: { ns: Night[]; goal: number }) {
     </>
   );
 }
+const icons = {
+  calendar:
+    "M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM8 2v4M16 2v4M3 10h18M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01M16 18h.01",
+  left: "m15 18-6-6 6-6",
+  right: "m9 18 6-6-6-6",
+  down: "m6 9 6 6 6-6",
+};
+function Icon({ d, size = 20, color = white }: { d: string; size?: number; color?: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24">
+      <Path
+        d={d}
+        fill="none"
+        stroke={color}
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
+const weekdays = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+const wakeDay = (n: Night) => new Date(wake(n) * 1000);
+const monthOf = (d: Date) => new Date(d.getFullYear(), d.getMonth(), 1);
+function NightPicker({
+  nights,
+  index,
+  select,
+}: {
+  nights: Night[];
+  index: number;
+  select: (index: number) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const selected = wakeDay(nights[index]);
+  const [view, setView] = useState(() => monthOf(selected));
+  // Use the same local wake-up day as the nightly report, including across DST.
+  const dates = new Map(nights.map((n, i) => [wakeDay(n).toDateString(), i]));
+  const first = monthOf(wakeDay(nights[nights.length - 1])).getTime(),
+    last = monthOf(wakeDay(nights[0])).getTime();
+  const y = view.getFullYear(),
+    m = view.getMonth(),
+    offset = view.getDay(),
+    count = new Date(y, m + 1, 0).getDate();
+  const cells = Array.from({ length: Math.ceil((offset + count) / 7) * 7 }, (_, k) =>
+    k >= offset && k < offset + count ? new Date(y, m, k - offset + 1) : null,
+  );
+  const weeks = Array.from({ length: cells.length / 7 }, (_, w) => cells.slice(w * 7, w * 7 + 7));
+  const step = (label: string, d: string, disabled: boolean, press: () => void) => (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={press}
+      style={({ pressed }) => [css.step, pressed && css.pressed, disabled && css.disabled]}
+    >
+      <Icon d={d} />
+    </Pressable>
+  );
+  return (
+    <View style={css.switch}>
+      {step("Older night", icons.left, index === nights.length - 1, () => select(index + 1))}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={"Choose a recorded night, " + date(nights[index])}
+        accessibilityState={{ expanded: open }}
+        onPress={() => {
+          setView(monthOf(selected));
+          setOpen(true);
+        }}
+        style={({ pressed }) => [css.trigger, pressed && css.pressed]}
+      >
+        <Icon d={icons.calendar} color={blue} />
+        <T bold size={17}>
+          {date(nights[index])}
+        </T>
+        <Icon d={icons.down} size={15} />
+      </Pressable>
+      {step("Newer night", icons.right, !index, () => select(index - 1))}
+      <Modal
+        visible={open}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        navigationBarTranslucent
+        onRequestClose={() => setOpen(false)}
+      >
+        <View style={css.overlay}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close calendar"
+            style={StyleSheet.absoluteFill}
+            onPress={() => setOpen(false)}
+          />
+          <View style={css.calendar} accessibilityViewIsModal>
+            <View style={css.caption}>
+              {step("Previous month", icons.left, view.getTime() <= first, () =>
+                setView(new Date(y, m - 1, 1)),
+              )}
+              <T bold size={16}>
+                {view.toLocaleDateString("en-US", { month: "long", year: "numeric" })}
+              </T>
+              {step("Next month", icons.right, view.getTime() >= last, () =>
+                setView(new Date(y, m + 1, 1)),
+              )}
+            </View>
+            <View style={css.week}>
+              {weekdays.map((w) => (
+                <View key={w} style={css.weekday}>
+                  <T size={12} color={muted} medium>
+                    {w}
+                  </T>
+                </View>
+              ))}
+            </View>
+            {weeks.map((week, w) => (
+              <View key={w} style={css.week}>
+                {week.map((d, k) => {
+                  if (!d) return <View key={k} style={css.day} />;
+                  const night = dates.get(d.toDateString());
+                  const on = d.toDateString() === selected.toDateString();
+                  return (
+                    <Pressable
+                      key={k}
+                      accessibilityRole="button"
+                      accessibilityLabel={d.toLocaleDateString("en-US", {
+                        weekday: "long",
+                        month: "long",
+                        day: "numeric",
+                      })}
+                      accessibilityState={{ disabled: night === undefined, selected: on }}
+                      disabled={night === undefined}
+                      onPress={() => {
+                        select(night!);
+                        setOpen(false);
+                      }}
+                      style={({ pressed }) => [
+                        css.day,
+                        pressed && css.pressed,
+                        on && css.selected,
+                        night === undefined && css.disabled,
+                      ]}
+                    >
+                      <T medium={on}>{d.getDate()}</T>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ))}
+          </View>
+        </View>
+      </Modal>
+    </View>
+  );
+}
 export default function Screen({ trend = false }: { trend?: boolean }) {
   const { nights, goal, save } = useContext(State);
   const [i, select] = useState(0),
@@ -538,13 +695,7 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
           </>
         ) : (
           <>
-            <Row>
-              <B label="‹" press={() => select(Math.min(idx + 1, nights.length - 1))} />
-              <T bold size={18}>
-                {date(n)}
-              </T>
-              <B label="›" press={() => select(Math.max(0, idx - 1))} />
-            </Row>
+            <NightPicker nights={nights} index={idx} select={select} />
             <NightView key={n.start} ns={nights.slice(idx)} goal={goal} />
           </>
         )}
@@ -590,5 +741,66 @@ const css = StyleSheet.create({
     justifyContent: "center",
     backgroundColor: "#182f54",
     borderRadius: 14,
+  },
+  switch: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    padding: 5,
+    borderWidth: 1,
+    borderColor: "#20395b",
+    borderRadius: 15,
+    backgroundColor: "#0a1b37",
+  },
+  step: {
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 11,
+  },
+  trigger: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 12,
+    minHeight: 44,
+    borderRadius: 11,
+  },
+  pressed: { backgroundColor: "#224371" },
+  selected: { backgroundColor: "#2d60cb" },
+  disabled: { opacity: 0.32 },
+  overlay: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 16,
+    backgroundColor: "#010918b3",
+  },
+  calendar: {
+    width: "100%",
+    maxWidth: 360,
+    gap: 3,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: "#34547e",
+    borderRadius: 18,
+    backgroundColor: "#0e2343",
+  },
+  caption: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 8,
+  },
+  week: { flexDirection: "row", gap: 3 },
+  weekday: { flex: 1, alignItems: "center", paddingVertical: 5 },
+  day: {
+    flex: 1,
+    height: 40,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 10,
   },
 });
