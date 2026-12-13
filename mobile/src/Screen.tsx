@@ -263,7 +263,6 @@ function NightView({ ns, goal }: { ns: Night[]; goal: number }) {
             [
               stages[m.stage] ?? (m.stage === 15 ? "Out of bed" : "Unclassified"),
               reading(m.hr!, "bpm"),
-              reading(m.rr!, "br/min"),
             ].join(" · ")
           }
         >
@@ -351,12 +350,11 @@ function NightView({ ns, goal }: { ns: Night[]; goal: number }) {
           30-day comparison
         </T>
         <T color={muted}>Night / average of {count} prior nights</T>
-        {(["total", "efficiency", "hr", "rr", "snore"] as const).map((k, i) => {
-          const fmt = (v: number) =>
-            i === 0 || i === 4 ? duration(v) : reading(v, ["", "%", "bpm", "br/min"][i]);
+        {(["total", "efficiency", "hr"] as const).map((k, i) => {
+          const fmt = (v: number) => (i ? reading(v, ["", "%", "bpm"][i]) : duration(v));
           return (
             <Row key={k}>
-              <T>{["Asleep", "Efficiency", "Heart", "Breathing", "Snoring"][i]}</T>
+              <T>{["Asleep", "Efficiency", "Heart"][i]}</T>
               <T color={blue}>
                 {fmt(s[k])} / {fmt(avg(k))}
               </T>

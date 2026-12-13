@@ -245,7 +245,7 @@ function Last({ ns, goal }: { ns: Night[]; goal: number }) {
             {m && (
               <Cursor pos={i / a.length}>
                 {times[i]} · {stages[m.stage] ?? (m.stage === 15 ? "Out of bed" : "Unclassified")} ·{" "}
-                {reading(m.hr!, "bpm")} · {reading(m.rr!, "br/min")}
+                {reading(m.hr!, "bpm")}
               </Cursor>
             )}
             {ticks}
@@ -313,14 +313,11 @@ function Last({ ns, goal }: { ns: Night[]; goal: number }) {
             </tr>
           </thead>
           <tbody>
-            {(["total", "efficiency", "hr", "rr", "snore"] as const).map((k, j) => {
-              const fmt = (v: number) =>
-                j === 0 || j === 4 ? duration(v) : reading(v, ["", "%", "bpm", "br/min"][j]);
+            {(["total", "efficiency", "hr"] as const).map((k, j) => {
+              const fmt = (v: number) => (j ? reading(v, ["", "%", "bpm"][j]) : duration(v));
               return (
                 <tr key={k}>
-                  <td>
-                    {["Time asleep", "Efficiency", "Heart rate", "Respiratory rate", "Snoring"][j]}
-                  </td>
+                  <td>{["Time asleep", "Efficiency", "Heart rate"][j]}</td>
                   <td>{fmt(s[k])}</td>
                   <td>{fmt(avg(k))}</td>
                 </tr>
