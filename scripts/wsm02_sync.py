@@ -304,7 +304,10 @@ async def capture(peer, kl, count, hours, wait, power=None):
             power_call(on)
         else:
             print("Waiting for the Sleep Pad advertisement; power cycle it now", flush=True)
-        await asyncio.wait_for(found.wait(), timeout=wait)
+        try:
+            await asyncio.wait_for(found.wait(), timeout=wait)
+        except TimeoutError:
+            raise TimeoutError("The Sleep Pad did not advertise in time") from None
     finally:
         await scanner.stop()
     return await Reader(kl).run(selected, count, hours)

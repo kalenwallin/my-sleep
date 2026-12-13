@@ -18,6 +18,58 @@ const virtualenv = homedir() + "/.config/mysleep/wsm02-venv/bin/python";
 const interpreter =
   process.env.MYSLEEP_WSM02_PYTHON || (existsSync(virtualenv) ? virtualenv : "python3");
 
+const generic = "Check Sleep Pad setup and Bluetooth on your Mac, then try again.";
+const nearby = "Couldn't connect to the pad. Keep it near your Mac and try again.";
+const stalled = "The pad stopped responding during the transfer. Power cycle it and try again.";
+// Translate the script's failure details into guidance; raw details are never published.
+const reasons: [RegExp, string][] = [
+  [
+    /No module named '?bleak/,
+    "Bleak, the Bluetooth library, is missing on your Mac. Install it in ~/.config/mysleep/wsm02-venv as the README describes, then restart MySleep.",
+  ],
+  [
+    /No module named/,
+    "A Python module is missing on your Mac. Reinstall the Sleep Pad environment as the README describes.",
+  ],
+  [/Provide --peer/, "Configure the Sleep Pad on your Mac first."],
+  [/Bluetooth device is turned off/, "Bluetooth is off on your Mac. Turn it on and try again."],
+  [
+    /Bluetooth access is (denied|restricted)|not authorized/,
+    "Your Mac blocked Bluetooth access for MySleep. Allow it in System Settings › Privacy & Security › Bluetooth, then try again.",
+  ],
+  [
+    /Bluetooth is unsupported|Bluetooth state is unknown|Bluetooth system service/,
+    "Bluetooth isn't available on your Mac right now. Try again in a moment.",
+  ],
+  [
+    /did not advertise in time/,
+    "The pad didn't appear within 10 minutes. Power cycle it after the prompt appears, keep it near your Mac, and try again.",
+  ],
+  [/Device with address .* was not found/, nearby],
+  [
+    /Mutual authentication failed|association key must/,
+    "The pad rejected the saved pairing key. Check the association key in ~/.config/mysleep/wsm02.json.",
+  ],
+  [
+    /association challenge|omitted device information|WPP error/,
+    "The pad refused the request. Power cycle it and try again.",
+  ],
+  [/Timed out waiting for WPP response/, stalled],
+  [/no sleep sessions/i, "The pad sent no sleep sessions from the last 24 hours."],
+  [
+    /urlopen error|rejected the local import/,
+    "The pad's data was captured, but MySleep couldn't import it. Make sure MySleep is running and try again.",
+  ],
+];
+
+export function explain(details: string[], connected: boolean) {
+  for (const [pattern, message] of reasons)
+    if (details.some((line) => pattern.test(line))) return message;
+  // A bare timeout means the connection or transfer stalled.
+  if (details.includes("")) return connected ? stalled : nearby;
+  return generic;
+}
+
 export class PadJob {
   private process?: PadProcess;
   private current: PadStatus = { status: "idle", stage: "" };
@@ -42,12 +94,19 @@ export class PadJob {
       createInterface({ input: child.stdout }).on("line", (line) => {
         if (this.process === child) this.progress(line);
       });
-    let failure = "Check Sleep Pad setup and Bluetooth on your Mac, then try again.";
+    const details: string[] = [];
+    let connected = false;
+    const note = (line: string) => {
+      if (details.length < 50) details.push(line);
+    };
+    if (child.stdout)
+      createInterface({ input: child.stdout }).on("line", (line) => {
+        if (line.startsWith("Connected;")) connected = true;
+        if (line.startsWith("Stopped:")) note(line.slice("Stopped:".length).trim());
+      });
     if (child.stderr)
       createInterface({ input: child.stderr }).on("line", (line) => {
-        if (line.startsWith("Provide --peer"))
-          failure = "Configure the Sleep Pad on your Mac first.";
-        if (line === "The capture contained no sleep sessions") failure = line;
+        if (line.trim()) note(line);
       });
     child.once("error", () => {
       if (this.process === child)
@@ -57,7 +116,11 @@ export class PadJob {
       if (this.process !== child) return;
       this.finish(
         code === 0 ? "complete" : "error",
-        code === 0 ? "Sleep data imported." : child.killed ? "Sleep Pad sync cancelled." : failure,
+        code === 0
+          ? "Sleep data imported."
+          : child.killed
+            ? "Sleep Pad sync cancelled."
+            : explain(details, connected),
       );
     });
     return this.status();

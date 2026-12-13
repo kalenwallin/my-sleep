@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { PadJob } from "../web/pad";
+import { PadJob, explain } from "../web/pad";
 
 function fakeProcess() {
   return Object.assign(new EventEmitter(), {
@@ -75,4 +75,28 @@ test("a failed launch cannot overwrite a subsequent job on close", () => {
   job.start();
   first.emit("close", -1);
   expect(job.status().status).toBe("running");
+});
+
+test("failures explain the likely cause without exposing raw details", async () => {
+  expect(explain(["No module named 'bleak'"], false)).toContain("Bleak");
+  expect(explain(["Bluetooth device is turned off"], false)).toContain("Bluetooth is off");
+  expect(
+    explain(["Bluetooth access is denied by the user for the current application."], false),
+  ).toContain("Privacy & Security");
+  expect(explain(["The Sleep Pad did not advertise in time"], false)).toContain("10 minutes");
+  expect(explain(["Mutual authentication failed"], true)).toContain("pairing key");
+  expect(explain(["The capture contained no sleep sessions"], true)).toContain("no sleep");
+  expect(explain(["<urlopen error [Errno 61] Connection refused>"], true)).toContain("import");
+  expect(explain([""], false)).toContain("connect");
+  expect(explain([""], true)).toContain("stopped responding");
+  expect(explain(["Private diagnostic"], true)).toContain("Check Sleep Pad setup");
+
+  const child = fakeProcess();
+  const job = new PadJob(() => child);
+  job.start();
+  child.stdout.write("Stopped: No module named 'bleak'\n");
+  await new Promise((resolve) => setImmediate(resolve));
+  child.emit("close", 1);
+  expect(job.status().stage).toContain("Bleak");
+  expect(job.status().stage).not.toContain("No module");
 });
