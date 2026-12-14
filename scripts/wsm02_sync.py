@@ -361,7 +361,11 @@ def main():
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--peer", help="macOS CoreBluetooth UUID for the pad")
     parser.add_argument("--association", type=Path, help='JSON file containing "kl"')
-    parser.add_argument("--count", type=int, default=1000)
+    parser.add_argument(
+        "--count",
+        type=int,
+        help="Most intervals to request (default: one per minute of --hours, plus margin)",
+    )
     parser.add_argument("--hours", type=int, default=24)
     parser.add_argument("--wait", type=int, default=600)
     parser.add_argument(
@@ -404,6 +408,8 @@ def main():
     peer = args.peer or config.get("peer")
     if not peer or not kl:
         raise SystemExit("Provide --peer and --association once to configure the pad")
+    if args.count is None:
+        args.count = min(65535, args.hours * 60 + 60)
     if not 1 <= args.count <= 65535 or not 1 <= args.hours <= 24 * 365:
         raise SystemExit("Invalid capture range")
     key = kl.encode("ascii")
@@ -413,6 +419,13 @@ def main():
     if args.power_cycle:
         power_settings(power)
     frames = asyncio.run(capture(peer, key, args.count, args.hours, args.wait, power))
+    if len(frames) >= args.count:
+        # The pad sends intervals oldest first, so a full batch likely cut off the latest minutes.
+        print(
+            f"Warning: received all {args.count} requested intervals; "
+            "newer sleep may be missing. Sync again with a larger --count.",
+            flush=True,
+        )
     nights = nights_from_rows(decode_intervals(frames))
     if not nights:
         raise SystemExit("The capture contained no sleep sessions")

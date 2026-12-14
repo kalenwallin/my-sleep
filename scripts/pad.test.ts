@@ -44,6 +44,20 @@ test("manual pad job reports progress, imports, and can run again", () => {
   expect(job.start().status).toBe("running");
 });
 
+test("a full transfer batch warns that newer minutes may be missing", () => {
+  const child = fakeProcess();
+  const job = new PadJob(() => child);
+  job.start();
+  child.stdout.write("Connected; sending identification request\n");
+  child.stdout.write(
+    "Warning: received all 1500 requested intervals; newer sleep may be missing.\n",
+  );
+  child.stdout.write("Imported capture; MySleep now has 2 nights\n");
+  child.emit("close", 0);
+  expect(job.status().status).toBe("complete");
+  expect(job.status().stage).toContain("latest minutes may be missing");
+});
+
 test("failed jobs report an error without raw details", () => {
   const child = fakeProcess();
   const job = new PadJob(() => child);
