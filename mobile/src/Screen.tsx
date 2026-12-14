@@ -472,31 +472,36 @@ function NightReport({ ns, goal }: { ns: Night[]; goal: number }) {
       )}
       <Card>
         <T size={17} bold>
-          Movement
+          Snoring & movement
         </T>
-        {a.some((m) => m.mvt_score != null) ? (
-          <Inspectable night={n} format={(m) => sample(m.mvt_score, "/ 255")}>
-            <Svg
-              width="100%"
-              height={48}
-              viewBox={"0 0 " + a.length + " 32"}
-              preserveAspectRatio="none"
-            >
-              <Rect width={a.length} height="32" fill="#0b1b36" />
-              <Path
-                d={a
-                  .map((m, j) =>
-                    m.mvt_score ? "M" + j + " 32v-" + (4 + (28 * m.mvt_score) / 255) : "",
-                  )
-                  .join("")}
-                stroke={blue}
-                strokeWidth={2}
-              />
-            </Svg>
-          </Inspectable>
-        ) : (
-          <T>Unavailable on this recording</T>
-        )}
+        {(["snoring", "mvt_score"] as const).map((k, i) => (
+          <View key={k} style={{ gap: 6 }}>
+            <T color={muted}>{i ? "Movement" : "Snoring  " + duration(s.snore)}</T>
+            {a.some((m) => m[k] != null) ? (
+              <Inspectable night={n} format={(m) => sample(m[k], i ? "/ 255" : "sec of 60")}>
+                <Svg
+                  width="100%"
+                  height={48}
+                  viewBox={"0 0 " + a.length + " 32"}
+                  preserveAspectRatio="none"
+                >
+                  <Rect width={a.length} height="32" fill="#0b1b36" />
+                  <Path
+                    d={a
+                      .map((m, j) =>
+                        m[k] ? "M" + j + " 32v-" + (4 + (28 * m[k]) / (i ? 255 : 60)) : "",
+                      )
+                      .join("")}
+                    stroke={i ? blue : colors[0]}
+                    strokeWidth={2}
+                  />
+                </Svg>
+              </Inspectable>
+            ) : (
+              <T>Unavailable on this recording</T>
+            )}
+          </View>
+        ))}
         <Row>
           <T color={muted}>{clock(n.start)}</T>
           <T color={muted}>{clock(wake(n))}</T>
@@ -507,12 +512,16 @@ function NightReport({ ns, goal }: { ns: Night[]; goal: number }) {
           30-day comparison
         </T>
         <T color={muted}>Night / average of {count} prior nights</T>
-        {(["total", "efficiency", "hr", "rr"] as const).map((k, i) => {
+        {(["total", "efficiency", "hr", "rr", "snore"] as const).map((k, i) => {
           const fmt = (v: number) =>
-            k === "rr" ? breaths(v) : i ? reading(v, ["", "%", "bpm"][i]) : duration(v);
+            k === "rr"
+              ? breaths(v)
+              : k === "total" || k === "snore"
+                ? duration(v)
+                : reading(v, ["", "%", "bpm"][i]);
           return (
             <Row key={k}>
-              <T>{["Asleep", "Efficiency", "Heart", "Breathing"][i]}</T>
+              <T>{["Asleep", "Efficiency", "Heart", "Breathing", "Snoring"][i]}</T>
               <T color={blue}>
                 {fmt(s[k])} / {fmt(avg(k))}
               </T>

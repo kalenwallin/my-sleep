@@ -1,6 +1,10 @@
 # MySleep
 
-![MySleep web dashboard showing the Last Night view](docs/web-last-night.png)
+<p align="center">
+  <img src="docs/web-last-night.png" alt="MySleep web dashboard showing the Last Night view" width="520">
+  &nbsp;
+  <img src="docs/android-last-night.jpg" alt="MySleep Android app showing the Last Night view" width="227">
+</p>
 
 Open [MySleep](http://localhost:3014) on the Mac. The [dev-directory dashboard](http://localhost:7400) starts and stops the MySleep process. The site runs on loopback. Both clients clearly mark generated sample nights until you load recordings.
 

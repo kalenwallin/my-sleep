@@ -354,25 +354,28 @@ function Report({ ns, goal }: { ns: Night[]; goal: number }) {
       <article className="half">
         <h3>
           <Activity />
-          Movement
+          Snoring & movement
         </h3>
-        <div className="events">
-          {a.some((v) => v.mvt_score != null) ? (
-            <svg viewBox={"0 0 " + a.length + " 32"} preserveAspectRatio="none">
-              <path
-                d={a
-                  .map((v, j) =>
-                    v.mvt_score ? "M" + j + " 32v-" + (4 + (28 * v.mvt_score) / 255) : "",
-                  )
-                  .join("")}
-                stroke="#89aaff"
-                strokeWidth="1.5"
-              />
-            </svg>
-          ) : (
-            <small>Unavailable for this recording</small>
-          )}
-        </div>
+        {(["snoring", "mvt_score"] as const).map((k, j) => (
+          <div key={k} className="events">
+            <div>{j ? "Movement" : "Snoring · " + duration(s.snore)}</div>
+            {a.some((v) => v[k] != null) ? (
+              <svg viewBox={"0 0 " + a.length + " 32"} preserveAspectRatio="none">
+                <path
+                  d={a
+                    .map((v, jj) =>
+                      v[k] ? "M" + jj + " 32v-" + (4 + (28 * v[k]) / (j ? 255 : 60)) : "",
+                    )
+                    .join("")}
+                  stroke={j ? "#89aaff" : colors[0]}
+                  strokeWidth="1.5"
+                />
+              </svg>
+            ) : (
+              <small>Unavailable for this recording</small>
+            )}
+          </div>
+        ))}
         {ticks}
       </article>
       {!!n.naps?.length && (
@@ -410,12 +413,18 @@ function Report({ ns, goal }: { ns: Night[]; goal: number }) {
             </tr>
           </thead>
           <tbody>
-            {(["total", "efficiency", "hr", "rr"] as const).map((k, j) => {
+            {(["total", "efficiency", "hr", "rr", "snore"] as const).map((k, j) => {
               const fmt = (v: number) =>
-                k === "rr" ? breaths(v) : j ? reading(v, ["", "%", "bpm"][j]) : duration(v);
+                k === "rr"
+                  ? breaths(v)
+                  : k === "total" || k === "snore"
+                    ? duration(v)
+                    : reading(v, ["", "%", "bpm"][j]);
               return (
                 <tr key={k}>
-                  <td>{["Time asleep", "Efficiency", "Heart rate", "Respiratory rate"][j]}</td>
+                  <td>
+                    {["Time asleep", "Efficiency", "Heart rate", "Respiratory rate", "Snoring"][j]}
+                  </td>
                   <td>{fmt(s[k])}</td>
                   <td>{fmt(avg(k))}</td>
                 </tr>
