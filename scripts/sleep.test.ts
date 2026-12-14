@@ -258,9 +258,40 @@ test("pad and archive copies of one sleep merge into a single record with every 
   // Importing the same archive again changes nothing.
   expect(merge([n, ...tag([archived], "Withings archive")])).toEqual([n]);
 });
+test("a recording cut short folds into the full copy of that sleep", () => {
+  const stage = (i: number) => (i % 90 < 20 ? 2 : i % 90 > 70 ? 3 : 1);
+  const archived = {
+    start,
+    minutes: Array.from({ length: 480 }, (_, i) => ({
+      stage: stage(i),
+      hr: 50,
+      rr: 14,
+      mvt_score: i % 7,
+    })),
+  };
+  // A pad transfer that stopped early holds the first minutes, with decimal readings.
+  const pad = {
+    start,
+    minutes: archived.minutes.slice(0, 400).map((m) => ({ stage: m.stage, hr: 50.4, rr: 14.6 })),
+  };
+  const [n] = merge([...tag([pad], "Sleep Pad"), ...tag([archived], "Withings archive")]);
+  expect(n.alternatives).toBeUndefined();
+  expect(n.minutes).toHaveLength(480);
+  expect(n.sources).toEqual(["Withings archive", "Sleep Pad"]);
+  expect(n.minutes[10]).toEqual({ stage: 2, hr: 50.4, rr: 14.6, mvt_score: 3 });
+  expect(n.minutes[450]).toEqual(archived.minutes[450]);
+  // A copy missing its first hour folds in without changing anything.
+  expect(merge([n, { start: start + 3600, minutes: archived.minutes.slice(60) }])).toEqual([n]);
+  // A device that saved the cut copy as a separate recording folds it when it loads.
+  const saved = JSON.parse(JSON.stringify([{ ...archived, alternatives: [pad] }]));
+  expect(parse(saved)[0].alternatives).toBeUndefined();
+  // A shorter recording that disagrees on any minute stays separate.
+  const differs = { start, minutes: pad.minutes.map((m, i) => (i === 100 ? { stage: 0 } : m)) };
+  expect(merge([archived, differs])[0].alternatives).toEqual([differs]);
+});
 test("differing recordings of one night stay selectable without duplicating", () => {
   const full = night(start),
-    cut = night(start, 400),
+    cut = { start, minutes: night(start, 400).minutes.map((m, i) => (i < 30 ? { stage: 3 } : m)) },
     nap = night(start + 13 * 3600, 30),
     restaged = { start, minutes: full.minutes.map((m, i) => ({ stage: i < 60 ? 2 : m.stage })) };
   const ns = merge([...tag([cut], "Sleep Pad"), full, restaged, nap]);

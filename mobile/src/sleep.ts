@@ -79,16 +79,20 @@ export function tag(ns: Night[], source: string): Night[] {
   }));
 }
 /**
- * Two recordings are the same sleep when their timing and stages match and every reading
- * both have agrees. Archives truncate HR and RR to whole numbers while the pad keeps a
- * decimal, so readings within 1 of each other agree.
+ * Two recordings are the same sleep when one lies within the other and, on every minute
+ * they share, the stages match and every reading both have agrees. So a pad transfer cut
+ * short is the same sleep as the full night. Archives truncate HR and RR to whole numbers
+ * while the pad keeps a decimal, so readings within 1 of each other agree.
  */
 export function same(a: Session, b: Session) {
+  const [outer, inner] = a.minutes.length < b.minutes.length ? [b, a] : [a, b];
+  const offset = (inner.start - outer.start) / 60;
   return (
-    a.start === b.start &&
-    a.minutes.length === b.minutes.length &&
-    a.minutes.every((m, i) => {
-      const o = b.minutes[i];
+    Number.isInteger(offset) &&
+    offset >= 0 &&
+    offset + inner.minutes.length <= outer.minutes.length &&
+    inner.minutes.every((m, i) => {
+      const o = outer.minutes[offset + i];
       return (
         m.stage === o.stage &&
         vitals.every((k) => m[k] == null || o[k] == null || Math.abs(m[k] - o[k]) < 1)
@@ -104,22 +108,29 @@ export function recordings(n: Night): Night[] {
 export function source(n: Session, i: number) {
   return n.sources?.length ? n.sources.join(" + ") : "Recording " + (i + 1);
 }
-/** Fold two copies of the same sleep together, keeping every reading and the finer value. */
+/**
+ * Fold two copies of the same sleep together over the longer one's span, keeping every
+ * reading and the finer value. Where both have a reading, a's wins unless only b's is decimal.
+ */
 function combine(a: Session, b: Session): Session {
-  const minutes = a.minutes.map((m, i) => {
-    const o = b.minutes[i],
-      out: Minute = { ...o, ...m };
+  const start = Math.min(a.start, b.start);
+  const at = (n: Session, i: number) => n.minutes[i - (n.start - start) / 60];
+  const minutes = Array.from({ length: (Math.max(wake(a), wake(b)) - start) / 60 }, (_, i) => {
+    const m = at(a, i),
+      o = at(b, i);
+    if (!m || !o) return { ...(m ?? o)! };
+    const out: Minute = { ...o, ...m };
     for (const k of vitals)
       if (Number.isInteger(m[k]) && o[k] != null && !Number.isInteger(o[k])) out[k] = o[k];
     return out;
   });
   const sources = [...new Set([...(a.sources ?? []), ...(b.sources ?? [])])];
-  return { start: a.start, minutes, ...(sources.length ? { sources } : {}) };
+  return { start, minutes, ...(sources.length ? { sources } : {}) };
 }
 // Keep one calendar entry per wake date, with separate, non-overlapping sessions.
-// Prefer the longest recording, breaking ties in favor of the latest import. Overlapping
-// copies of the same sleep are combined. Differing recordings of main sleep are kept as
-// alternatives; differing copies of a nap are dropped.
+// Prefer the longest recording, breaking ties in favor of the latest import. Copies of the
+// same sleep are combined, including a copy cut short. Differing recordings of main sleep
+// are kept as alternatives; differing copies of a nap are dropped.
 export function merge(ns: Night[]): Night[] {
   const byDate = new Map<number, Session[]>();
   for (const { naps = [], alternatives = [], ...main } of ns) {

@@ -2,12 +2,14 @@ import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import {
   useEffect,
   useEffectEvent,
+  useRef,
   useState,
   createContext,
   useContext,
   type ReactNode,
 } from "react";
 import {
+  AppState,
   Image,
   Modal,
   Text,
@@ -60,13 +62,20 @@ const State = createContext({
   nights: initial,
   goal: 480,
   synced: null as Synced,
+  /** Why the last automatic Mac sync failed, or "" after a successful one. */
+  problem: "",
   save: (_n: Night[], _g: number, _s?: Synced) => {},
+  add: (_data: unknown, _fromMac: boolean) => {},
 });
 export function Provider({ children }: { children: ReactNode }) {
   const [nights, setNights] = useState(initial),
     [goal, setGoal] = useState(480),
     [synced, setSynced] = useState<Synced>(null),
+    [problem, setProblem] = useState(""),
     [ready, setReady] = useState(false);
+  // Syncs finish after later renders, so they merge into what was saved last, not a stale copy.
+  const latest = useRef({ nights: initial, goal: 480, synced: null as Synced }),
+    pulling = useRef(false);
   useEffect(() => {
     if (!store.exists) {
       setReady(true);
@@ -76,26 +85,70 @@ export function Provider({ children }: { children: ReactNode }) {
       .text()
       .then(async (t) => {
         const v = JSON.parse(t);
-        setNights(v.nights.length ? parse(v.nights) : initial);
-        setGoal(v.goal);
         // Older builds saved no sync time, but saved nights plus a Mac pairing mean a past sync.
         const paired =
           v.synced === undefined &&
           v.nights.length &&
           (await SecureStore.getItemAsync("mac").catch(() => null));
-        setSynced(v.synced ?? (paired ? 0 : null));
+        latest.current = {
+          nights: v.nights.length ? parse(v.nights) : initial,
+          goal: v.goal,
+          synced: v.synced ?? (paired ? 0 : null),
+        };
+        setNights(latest.current.nights);
+        setGoal(latest.current.goal);
+        setSynced(latest.current.synced);
       })
       .catch(() => Alert.alert("Could not open saved nights"))
       .finally(() => setReady(true));
   }, []);
-  function save(ns: Night[], g: number, s = synced) {
+  function save(ns: Night[], g: number, s = latest.current.synced) {
+    latest.current = { nights: ns, goal: g, synced: s };
     store.write(JSON.stringify({ nights: ns === initial ? [] : ns, goal: g, synced: s }));
     setGoal(g);
     setNights(ns);
     setSynced(s);
   }
+  /** Merge imported nights into the saved ones. A Mac sync also records the sync time. */
+  function add(data: unknown, fromMac: boolean) {
+    const { nights: ns, goal: g, synced: s } = latest.current;
+    save(merge([...(ns === initial ? [] : ns), ...parse(data)]), g, fromMac ? Date.now() : s);
+    if (fromMac) setProblem("");
+  }
+  // A paired phone pulls from the Mac on launch and whenever it returns to the foreground,
+  // at most every 30 seconds, so archives the Mac imports reach the phone like the website.
+  const pull = useEffectEvent(async () => {
+    const last = latest.current.synced;
+    if (!host || pulling.current || last === null || Date.now() - last < 30000) return;
+    pulling.current = true;
+    try {
+      const { nights: data } = await macRequest("sleep");
+      // Clearing phone data during the request unpairs the phone, so drop the result.
+      if (latest.current.synced !== null) add(data, true);
+    } catch (e) {
+      setProblem(
+        e instanceof TypeError
+          ? "Couldn't reach your Mac. Keep it awake with MySleep and Tailscale running."
+          : e instanceof Error
+            ? e.message
+            : String(e),
+      );
+    } finally {
+      pulling.current = false;
+    }
+  });
+  useEffect(() => {
+    if (!ready) return;
+    void pull();
+    const subscription = AppState.addEventListener("change", (s) => {
+      if (s === "active") void pull();
+    });
+    return () => subscription.remove();
+  }, [ready]);
   if (!ready) return null;
-  return <State.Provider value={{ nights, goal, synced, save }}>{children}</State.Provider>;
+  return (
+    <State.Provider value={{ nights, goal, synced, problem, save, add }}>{children}</State.Provider>
+  );
 }
 function T({
   children,
@@ -689,7 +742,7 @@ function NightPicker({
   );
 }
 export default function Screen({ trend = false }: { trend?: boolean }) {
-  const { nights, goal, synced, save } = useContext(State);
+  const { nights, goal, synced, problem, save, add } = useContext(State);
   const [i, select] = useState(0),
     [days, range] = useState(30),
     [settings, show] = useState(false),
@@ -698,6 +751,13 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
     [pad, setPad] = useState<PadStatus>({ status: "idle", stage: "" }),
     // A failed Mac request brings back the pairing code field, in case the Mac was re-paired.
     [failed, fail] = useState(false);
+  // When a sync brings a newer night, show it, as the website does, instead of whichever
+  // night has moved into the selected position.
+  const [newest, setNewest] = useState(nights[0].start);
+  if (newest !== nights[0].start) {
+    setNewest(nights[0].start);
+    select(0);
+  }
   const sample = nights === initial,
     idx = Math.min(i, nights.length - 1),
     n = nights[idx];
@@ -720,11 +780,8 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
         data = body.nights;
         type("");
       }
-      const merged = merge([...(sample ? [] : nights), ...parse(data)]);
-      if (source !== "file") {
-        save(merged, goal, Date.now());
-        fail(false);
-      } else save(merged, goal);
+      add(data, source !== "file");
+      if (source !== "file") fail(false);
       select(0);
       show(false);
     } catch (e) {
@@ -798,6 +855,7 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
                 Synced with Mac{synced ? ` · ${new Date(synced).toLocaleString()}` : ""}
               </T>
             )}
+            {!!problem && synced !== null && <T color={muted}>Automatic sync failed: {problem}</T>}
             {(synced === null || failed) && (
               <>
                 <T color={muted}>
