@@ -1,4 +1,4 @@
-# MySleep
+<h1 align="center">MySleep</h1>
 
 <p align="center">
   <img src="docs/web-last-night.png" alt="MySleep web dashboard showing the Last Night view" width="520">
