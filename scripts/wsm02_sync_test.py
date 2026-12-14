@@ -6,6 +6,8 @@ from pathlib import Path
 
 from wsm02_sync import (
     decode_intervals,
+    ends_reply,
+    incomplete,
     inspect_intervals,
     nights_from_capture,
     nights_from_rows,
@@ -16,9 +18,9 @@ from wsm02_sync import (
 )
 
 
-def interval_frame(timestamp, stage, hr10=450, rr10=150):
+def interval_frame(timestamp, stage, hr10=450, rr10=150, last=False):
     value = struct.pack(">IHHH", timestamp, stage, hr10, rr10) + bytes(52)
-    return wpp(0x0808, tlv(0x0813, value)).hex()
+    return wpp(0x0808, tlv(0x0813, value) + (tlv(0x0100, b"") if last else b"")).hex()
 
 
 class Wsm02SyncTest(unittest.TestCase):
@@ -62,6 +64,20 @@ class Wsm02SyncTest(unittest.TestCase):
         rows += [(start + (i + 1) * 60, 15, 900, 300) for i in range(61)]
         rows += [(start + 62 * 60, 1, 450, 150)]
         self.assertEqual(len(nights_from_rows(rows)), 2)
+
+    def test_reply_end_and_truncation(self):
+        def reply(records):
+            return [interval_frame(60 * i, 1, last=i == records - 1) for i in range(records)]
+
+        last = bytes.fromhex(reply(2)[-1])
+        self.assertTrue(ends_reply(parse_tlvs(last[5:])))
+        self.assertFalse(ends_reply(parse_tlvs(bytes.fromhex(reply(2)[0])[5:])))
+        # Fewer records than requested: the pad ran out of data.
+        self.assertIsNone(incomplete(reply(4), 5, True))
+        self.assertIsNone(incomplete(reply(5), 5, True))
+        # count + 1 records: the limit cut the reply short.
+        self.assertIn("limit", incomplete(reply(6), 5, True))
+        self.assertIn("stopped", incomplete(reply(3)[:2], 5, False))
 
     def test_capture_conversion(self):
         capture = {"frames": [interval_frame(1_800_000_000, 1)]}

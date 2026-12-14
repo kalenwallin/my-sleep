@@ -24,7 +24,7 @@ const generic = "Check Sleep Pad setup and Bluetooth on your Mac, then try again
 const nearby = "Couldn't connect to the pad. Keep it near your Mac and try again.";
 const stalled = "The pad stopped responding during the transfer. Power cycle it and try again.";
 const partial =
-  "Sleep data imported, but the pad hit the transfer limit, so the latest minutes may be missing. Sync again to fetch the rest.";
+  "Sleep data imported, but the pad's transfer was cut short, so some minutes may be missing. Sync again to fetch the rest.";
 // Translate the script's failure details into guidance; raw details are never published.
 const reasons: [RegExp, string][] = [
   [
@@ -108,7 +108,7 @@ export class PadJob {
     if (child.stdout)
       createInterface({ input: child.stdout }).on("line", (line) => {
         if (line.startsWith("Connected;")) connected = true;
-        if (line.startsWith("Warning: received all")) truncated = true;
+        if (line.startsWith("Warning:")) truncated = true;
         if (line.startsWith("Stopped:")) note(line.slice("Stopped:".length).trim());
       });
     if (child.stderr)

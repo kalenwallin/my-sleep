@@ -109,6 +109,27 @@ def decode_intervals(frames):
     return sorted(struct.unpack_from(">IHHH", value) for value in interval_values(frames))
 
 
+def ends_reply(tlvs):
+    """The pad closes every 0x0808 reply with an empty 0x0100 TLV."""
+    return any(kind == 0x0100 and not value for kind, value in tlvs)
+
+
+def incomplete(frames, count, finished):
+    """Explain why a capture may lack newer intervals, or return None.
+
+    The pad sends one record past the requested count when more remain, and fewer when
+    it runs out, so a reply holding more than count records was cut off by the limit.
+    """
+    if not finished:
+        return "the pad stopped before finishing its reply; some sleep may be missing."
+    if sum(1 for _ in interval_values(frames)) > count:
+        return (
+            f"the pad's reply hit the {count}-interval limit; newer sleep may be missing. "
+            "Sync again with a larger --count."
+        )
+    return None
+
+
 def inspect_intervals(frames):
     """Aggregate every payload, including repeat timestamps, without disclosing readings."""
     timestamps = set()
@@ -263,18 +284,22 @@ class Reader:
             print(f"Requesting up to {count} intervals", flush=True)
             await client.write_gatt_char(WPP_CHAR, wpp(0x0808, payload), response=True)
             frames = []
-            while len(frames) < count:
+            finished = False
+            # Read until the end-of-reply marker. The cap only guards against a pad that
+            # never sends one; a full reply is count + 1 records.
+            while not finished and len(frames) <= count + 1:
                 try:
-                    _command, _tlvs, frame = await self.read({0x0808}, timeout=30)
+                    _command, tlvs, frame = await self.read({0x0808}, timeout=30)
                 except TimeoutError:
                     if not frames:
                         raise
                     break
                 frames.append(frame)
-                if len(frames) == 1 or len(frames) % 50 == 0 or len(frames) == count:
+                finished = ends_reply(tlvs)
+                if len(frames) == 1 or len(frames) % 50 == 0:
                     print(f"Received {len(frames)} interval responses", flush=True)
             await client.stop_notify(WPP_CHAR)
-            return frames
+            return frames, finished
 
 
 def power_settings(value):
@@ -418,14 +443,12 @@ def main():
     power = config.get("power") if args.power_cycle else None
     if args.power_cycle:
         power_settings(power)
-    frames = asyncio.run(capture(peer, key, args.count, args.hours, args.wait, power))
-    if len(frames) >= args.count:
-        # The pad sends intervals oldest first, so a full batch likely cut off the latest minutes.
-        print(
-            f"Warning: received all {args.count} requested intervals; "
-            "newer sleep may be missing. Sync again with a larger --count.",
-            flush=True,
-        )
+    frames, finished = asyncio.run(
+        capture(peer, key, args.count, args.hours, args.wait, power)
+    )
+    problem = incomplete(frames, args.count, finished)
+    if problem:
+        print(f"Warning: {problem}", flush=True)
     nights = nights_from_rows(decode_intervals(frames))
     if not nights:
         raise SystemExit("The capture contained no sleep sessions")

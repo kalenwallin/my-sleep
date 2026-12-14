@@ -1,5 +1,7 @@
 # MySleep
 
+![MySleep web dashboard showing the Last Night view](docs/web-last-night.png)
+
 Open [MySleep](http://localhost:3014) on the Mac. The [dev-directory dashboard](http://localhost:7400) starts and stops the MySleep process. The site runs on loopback. Both clients clearly mark generated sample nights until you load recordings.
 
 ## Get your sleep data
@@ -17,7 +19,7 @@ With Withings+, you can use the API instead. Create a personal Public API applic
 
 ### Sleep Pad Bluetooth (experimental)
 
-`scripts/wsm02_sync.py` reads a WSM02 running stock firmware 6201 directly over authenticated Bluetooth LE. It does not modify firmware, Wi-Fi, account settings, or stored records. The observed `0x0808` response currently supplies minute-level sleep stages plus HR/RR; no snoring, movement or SDNN measurements were found in the remaining bytes. Across five saved batches (2,003 records, 2,000 distinct timestamps), offsets 10–61 were all zero. This observation is specific to the captures tested. Run `python3 scripts/wsm02_sync.py --inspect path/to/interval-batch*.json` to check saved frame batches offline without importing data or printing readings. HR/RR scaling still needs comparison with a current Withings report.
+`scripts/wsm02_sync.py` reads a WSM02 running stock firmware 6201 directly over authenticated Bluetooth LE. It does not modify firmware, Wi-Fi, account settings, or stored records. The observed `0x0808` response currently supplies minute-level sleep stages plus HR/RR; no snoring, movement or SDNN measurements were found in the remaining bytes. Across five saved batches (2,003 records, 2,000 distinct timestamps), offsets 10–61 were all zero. This observation is specific to the captures tested. Each reply holds at most one record past the requested count and ends with an empty `0x0100` TLV. The script warns when a reply fills that limit or ends without the marker, because newer minutes may be missing. Run `python3 scripts/wsm02_sync.py --inspect path/to/interval-batch*.json` to check saved frame batches offline without importing data or printing readings. HR/RR scaling still needs comparison with a current Withings report.
 
 The pad stops advertising after its startup window, so the current proof of concept requires a power cycle for each capture. Keep the bed empty, leave the reset button alone, and do not power cycle while a firmware update is in progress.
 
