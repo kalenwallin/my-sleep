@@ -44,6 +44,8 @@ import {
   respiratoryRate,
   stats,
   formula,
+  recordings,
+  source,
 } from "./sleep";
 
 const blue = "#84baff",
@@ -260,6 +262,40 @@ function Graph({
   );
 }
 function NightView({ ns, goal }: { ns: Night[]; goal: number }) {
+  const options = recordings(ns[0]),
+    [pick, setPick] = useState(0);
+  return (
+    <>
+      {options.length > 1 && (
+        <View style={css.recordings} accessibilityRole="radiogroup">
+          <T color={muted} size={12}>
+            {options.length} recordings of this night
+          </T>
+          {options.map((o, i) => (
+            <Pressable
+              key={i}
+              accessibilityRole="radio"
+              accessibilityState={{ checked: i === pick }}
+              onPress={() => setPick(i)}
+              style={({ pressed }) => [
+                css.recording,
+                pressed && css.pressed,
+                i === pick && css.selected,
+              ]}
+            >
+              <T bold>{source(o, i)}</T>
+              <T size={12} color={i === pick ? white : muted}>
+                {clock(o.start)} – {clock(wake(o))} · {duration(stats(o).total)} asleep
+              </T>
+            </Pressable>
+          ))}
+        </View>
+      )}
+      <NightReport key={pick} ns={[options[pick], ...ns.slice(1)]} goal={goal} />
+    </>
+  );
+}
+function NightReport({ ns, goal }: { ns: Night[]; goal: number }) {
   const { s, score, parts, avg, count } = report(ns, goal),
     n = ns[0],
     a = n.minutes;
@@ -959,6 +995,15 @@ const css = StyleSheet.create({
     minHeight: 44,
     borderRadius: 11,
   },
+  recordings: {
+    gap: 4,
+    padding: 5,
+    borderWidth: 1,
+    borderColor: "#20395b",
+    borderRadius: 15,
+    backgroundColor: "#0a1b37",
+  },
+  recording: { gap: 2, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 11 },
   pressed: { backgroundColor: "#224371" },
   selected: { backgroundColor: "#2d60cb" },
   disabled: { opacity: 0.32 },

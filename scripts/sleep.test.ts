@@ -9,6 +9,8 @@ import {
   trim,
   day,
   demo,
+  recordings,
+  tag,
 } from "../mobile/src/sleep";
 import { download } from "../web/bridge";
 import { readArchive } from "../web/archive";
@@ -239,4 +241,39 @@ test("shorter session becomes a nap when main sleep arrives later", () => {
     })),
   );
   expect(n.naps).toEqual([nap]);
+});
+test("pad and archive copies of one sleep merge into a single record with every reading", () => {
+  const pad = {
+    start,
+    minutes: [1, 2, 3].map((stage, i) => ({ stage, hr: 42.9 + i, rr: 14.7 })),
+  };
+  const archived = {
+    start,
+    minutes: [1, 2, 3].map((stage, i) => ({ stage, hr: 42 + i, rr: 14, mvt_score: 5 * i })),
+  };
+  const [n] = merge([...tag([pad], "Sleep Pad"), ...tag([archived], "Withings archive")]);
+  expect(n.alternatives).toBeUndefined();
+  expect(n.sources).toEqual(["Withings archive", "Sleep Pad"]);
+  expect(n.minutes[1]).toEqual({ stage: 2, hr: 43.9, rr: 14.7, mvt_score: 5 });
+  // Importing the same archive again changes nothing.
+  expect(merge([n, ...tag([archived], "Withings archive")])).toEqual([n]);
+});
+test("differing recordings of one night stay selectable without duplicating", () => {
+  const full = night(start),
+    cut = night(start, 400),
+    nap = night(start + 13 * 3600, 30),
+    restaged = { start, minutes: full.minutes.map((m, i) => ({ stage: i < 60 ? 2 : m.stage })) };
+  const ns = merge([...tag([cut], "Sleep Pad"), full, restaged, nap]);
+  expect(ns).toHaveLength(1);
+  const [n] = ns;
+  expect(n.minutes).toHaveLength(480);
+  expect(n.alternatives).toHaveLength(2);
+  expect(n.naps).toEqual([nap]);
+  const options = recordings(n);
+  expect(options.map((o) => o.minutes.length).sort()).toEqual([400, 480, 480]);
+  expect(options.every((o) => o.naps?.length === 1 && !o.alternatives)).toBe(true);
+  expect(stats(options.find((o) => o.minutes.length === 400)!).total).toBe(400);
+  const restored = parse(JSON.parse(JSON.stringify(ns)));
+  expect(merge([...restored, full, cut])).toEqual(merge(ns));
+  expect(() => parse([{ ...full, alternatives: [{ start, minutes: [] }] }])).toThrow();
 });

@@ -7,8 +7,14 @@ export type Minute = {
   /** Heart rate variability (SDNN, ms). Only archives provide it. */
   sdnn?: number;
 };
-export type Session = { start: number; minutes: Minute[] };
-export type Night = Session & { naps?: Session[] };
+export type Session = {
+  start: number;
+  minutes: Minute[];
+  /** Where the recording came from, such as "Sleep Pad" or "Withings archive". */
+  sources?: string[];
+};
+/** alternatives: other recordings of the main sleep that disagree with it. */
+export type Night = Session & { naps?: Session[]; alternatives?: Session[] };
 export const vitals = ["hr", "rr", "snoring", "mvt_score", "sdnn"] as const;
 export type Segment = {
   startdate: number;
@@ -58,14 +64,66 @@ export function trim(n: Night): Night {
   let last = n.minutes.length - 1;
   while (last > first && !isSleep(n.minutes[last])) last--;
   if (first === 0 && last === n.minutes.length - 1) return n;
-  return { start: n.start + first * 60, minutes: n.minutes.slice(first, last + 1) };
+  return { ...n, start: n.start + first * 60, minutes: n.minutes.slice(first, last + 1) };
+}
+/** Label every session in these nights with a source. */
+export function tag(ns: Night[], source: string): Night[] {
+  const label = <T extends Session>(n: T): T => ({
+    ...n,
+    sources: [...new Set([...(n.sources ?? []), source])],
+  });
+  return ns.map((n) => ({
+    ...label(n),
+    ...(n.naps ? { naps: n.naps.map(label) } : {}),
+    ...(n.alternatives ? { alternatives: n.alternatives.map(label) } : {}),
+  }));
+}
+/**
+ * Two recordings are the same sleep when their timing and stages match and every reading
+ * both have agrees. Archives truncate HR and RR to whole numbers while the pad keeps a
+ * decimal, so readings within 1 of each other agree.
+ */
+export function same(a: Session, b: Session) {
+  return (
+    a.start === b.start &&
+    a.minutes.length === b.minutes.length &&
+    a.minutes.every((m, i) => {
+      const o = b.minutes[i];
+      return (
+        m.stage === o.stage &&
+        vitals.every((k) => m[k] == null || o[k] == null || Math.abs(m[k] - o[k]) < 1)
+      );
+    })
+  );
+}
+/** The main sleep and each differing recording of it, each viewable as the night. */
+export function recordings(n: Night): Night[] {
+  const { alternatives = [], ...main } = n;
+  return [main, ...alternatives.map((alt) => ({ ...alt, ...(n.naps ? { naps: n.naps } : {}) }))];
+}
+export function source(n: Session, i: number) {
+  return n.sources?.length ? n.sources.join(" + ") : "Recording " + (i + 1);
+}
+/** Fold two copies of the same sleep together, keeping every reading and the finer value. */
+function combine(a: Session, b: Session): Session {
+  const minutes = a.minutes.map((m, i) => {
+    const o = b.minutes[i],
+      out: Minute = { ...o, ...m };
+    for (const k of vitals)
+      if (Number.isInteger(m[k]) && o[k] != null && !Number.isInteger(o[k])) out[k] = o[k];
+    return out;
+  });
+  const sources = [...new Set([...(a.sources ?? []), ...(b.sources ?? [])])];
+  return { start: a.start, minutes, ...(sources.length ? { sources } : {}) };
 }
 // Keep one calendar entry per wake date, with separate, non-overlapping sessions.
-// Prefer the longest recording, breaking ties in favor of the latest import.
+// Prefer the longest recording, breaking ties in favor of the latest import. Overlapping
+// copies of the same sleep are combined. Differing recordings of main sleep are kept as
+// alternatives; differing copies of a nap are dropped.
 export function merge(ns: Night[]): Night[] {
   const byDate = new Map<number, Session[]>();
-  for (const { start, minutes, naps = [] } of ns) {
-    for (const session of [{ start, minutes }, ...naps]) {
+  for (const { naps = [], alternatives = [], ...main } of ns) {
+    for (const session of [main, ...alternatives, ...naps]) {
       const n = trim(session);
       if (!n.minutes.some(isSleep)) continue;
       const key = calendar(n);
@@ -76,12 +134,23 @@ export function merge(ns: Night[]): Night[] {
   }
   const result: Night[] = [];
   for (const bucket of byDate.values()) {
-    const kept: Session[] = [];
+    const groups: Session[][] = [];
     for (const n of bucket.reverse().sort((a, b) => b.minutes.length - a.minutes.length)) {
-      if (!kept.some((other) => other.start < wake(n) && n.start < wake(other))) kept.push(n);
+      const group = groups.find((g) => g.some((o) => o.start < wake(n) && n.start < wake(o)));
+      if (!group) groups.push([n]);
+      else {
+        const i = group.findIndex((o) => same(o, n));
+        if (i < 0) group.push(n);
+        else group[i] = combine(group[i], n);
+      }
     }
-    const [main, ...naps] = kept;
-    result.push(naps.length ? { ...main, naps: naps.sort((a, b) => a.start - b.start) } : main);
+    const [[main, ...alternatives], ...rest] = groups;
+    const naps = rest.map((g) => g[0]).sort((a, b) => a.start - b.start);
+    result.push({
+      ...main,
+      ...(naps.length ? { naps } : {}),
+      ...(alternatives.length ? { alternatives } : {}),
+    });
   }
   return result.sort((a, b) => b.start - a.start);
 }
@@ -90,6 +159,10 @@ export function parse(data: unknown): Night[] {
   const series = raw?.body?.series ?? raw?.series;
   if (Array.isArray(series)) return normalize(series);
   const valid = (n: Session) =>
+    (n?.sources === undefined ||
+      (Array.isArray(n.sources) &&
+        n.sources.length <= 10 &&
+        n.sources.every((s) => typeof s === "string" && s.length <= 40))) &&
     Number.isSafeInteger(n?.start) &&
     n.start > 0 &&
     n.start < 1e10 &&
@@ -108,7 +181,10 @@ export function parse(data: unknown): Night[] {
     !data.length ||
     !data.every(
       (n: Night) =>
-        valid(n) && (n.naps === undefined || (Array.isArray(n.naps) && n.naps.every(valid))),
+        valid(n) &&
+        [n.naps, n.alternatives].every(
+          (list) => list === undefined || (Array.isArray(list) && list.every(valid)),
+        ),
     )
   )
     throw Error("Choose a MySleep export or Withings Sleep v2 Get JSON.");

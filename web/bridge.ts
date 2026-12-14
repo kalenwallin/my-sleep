@@ -14,7 +14,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import { execFile, execFileSync } from "node:child_process";
 import type { Plugin } from "vite";
-import { day, normalize, merge, parse, type Night, type Segment } from "../mobile/src/sleep";
+import { day, normalize, merge, parse, tag, type Night, type Segment } from "../mobile/src/sleep";
 import { readArchive } from "./archive";
 import { PadJob } from "./pad";
 const redirect_uri = "http://localhost:3014/withings/callback";
@@ -139,7 +139,7 @@ export async function download(
     }
     segments.push(...(body.series ?? []));
   }
-  return merge([...previous, ...normalize(segments)]);
+  return merge([...previous, ...tag(normalize(segments), "Withings")]);
 }
 export function bridge(): Plugin {
   return {
@@ -457,7 +457,7 @@ export function bridge(): Plugin {
                 if (text.length > 2 ** 27)
                   return send({ error: "This import is over 128 MB." }, 413);
               }
-              keep(parse(JSON.parse(text)), "Sleep Pad Bluetooth");
+              keep(tag(parse(JSON.parse(text)), "Sleep Pad"), "Sleep Pad Bluetooth");
               return send(cached());
             }
             case "/withings/pad-sync":

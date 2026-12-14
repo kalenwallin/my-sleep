@@ -50,6 +50,8 @@ import {
   colors,
   stages,
   line,
+  recordings,
+  source,
   type Night,
 } from "../../../mobile/src/sleep";
 export const Route = createFileRoute("/")({ component: App, ssr: false });
@@ -140,6 +142,36 @@ function Cursor({ pos, children }: { pos: number; children: ReactNode }) {
   );
 }
 function Last({ ns, goal }: { ns: Night[]; goal: number }) {
+  const options = recordings(ns[0]),
+    [pick, setPick] = useState(0);
+  return (
+    <>
+      {options.length > 1 && (
+        <div className="switch recordings" role="radiogroup" aria-label="Recordings of this night">
+          <span>
+            <Layers /> {options.length} recordings
+          </span>
+          {options.map((o, i) => (
+            <button
+              key={i}
+              role="radio"
+              aria-checked={i === pick}
+              className={i === pick ? "active" : ""}
+              onClick={() => setPick(i)}
+            >
+              <b>{source(o, i)}</b>
+              <small>
+                {clock(o.start)} – {clock(wake(o))} · {duration(stats(o).total)} asleep
+              </small>
+            </button>
+          ))}
+        </div>
+      )}
+      <Report key={pick} ns={[options[pick], ...ns.slice(1)]} goal={goal} />
+    </>
+  );
+}
+function Report({ ns, goal }: { ns: Night[]; goal: number }) {
   const { s, avg, count, parts, score } = report(ns, goal);
   const n = ns[0],
     a = n.minutes,

@@ -1,5 +1,5 @@
 import { inflateRawSync } from "node:zlib";
-import { merge, normalize, vitals, wake, type Night, type Segment } from "../mobile/src/sleep";
+import { merge, normalize, tag, vitals, wake, type Night, type Segment } from "../mobile/src/sleep";
 
 // Withings "Save my data" archives: a flat .zip of CSV files. Mat rows hold a start time
 // plus JSON arrays of durations (seconds) and values, so each row covers one chunk of a night.
@@ -138,7 +138,7 @@ export function archive(file: (name: string) => string | undefined): Night[] {
       .filter((n) => n.minutes.some((m) => m.stage >= 1 && m.stage <= 5)),
   );
   if (!nights.length) throw new Unreadable("This archive has no Withings mat sleep recordings.");
-  return nights;
+  return tag(nights, "Withings archive");
 }
 
 export function readArchive(zip: Buffer) {
