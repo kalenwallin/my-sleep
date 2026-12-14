@@ -22,10 +22,12 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
-import { File, Paths } from "expo-file-system";
+import { File } from "expo-file-system";
 import * as Picker from "expo-document-picker";
 import * as SecureStore from "expo-secure-store";
 import Svg, { Path, Rect, Circle, Line } from "react-native-svg";
+import { host, macRequest, store } from "./mac";
+import { enableNotifications } from "./notify";
 import {
   type Night,
   clock,
@@ -53,8 +55,6 @@ import {
 const blue = "#84baff",
   muted = "#9cb1d2",
   white = "#eef5ff";
-const store = new File(Paths.document, "sleep.json");
-const host = process.env.EXPO_PUBLIC_MY_SLEEP_URL;
 const initial: Night[] = demo();
 /** When nights last came from the Mac: null if never, 0 if before sync times were saved. */
 type Synced = number | null;
@@ -145,6 +145,11 @@ export function Provider({ children }: { children: ReactNode }) {
     });
     return () => subscription.remove();
   }, [ready]);
+  // Paired phones check the Mac in the background and announce each new night.
+  const paired = ready && synced !== null;
+  useEffect(() => {
+    if (paired) void enableNotifications().catch(() => {});
+  }, [paired]);
   if (!ready) return null;
   return (
     <State.Provider value={{ nights, goal, synced, problem, save, add }}>{children}</State.Provider>
@@ -216,21 +221,6 @@ type PadStatus = {
   finishedAt?: number;
   cancellable?: boolean;
 };
-
-async function macRequest(path: string, code = "") {
-  if (!host) throw Error("No Mac URL configured for this build.");
-  const auth = code.trim() || (await SecureStore.getItemAsync("mac"));
-  if (!auth) throw Error("Enter the pairing code shown on your Mac.");
-  const res = await fetch(host + "/" + path, {
-    method: "POST",
-    headers: { Authorization: "Bearer " + auth },
-  });
-  if (res.status === 403) throw Error("Check the pairing code on your Mac.");
-  if (!res.ok) throw Error("Could not complete the request on your Mac.");
-  const { token, ...body } = await res.json();
-  if (token) await SecureStore.setItemAsync("mac", token);
-  return body;
-}
 
 function Inspectable({ night, format, children }: Inspection & { children: ReactNode }) {
   const length = night.minutes.length;
