@@ -11,6 +11,8 @@ import {
   demo,
   recordings,
   tag,
+  line,
+  bridge,
 } from "../mobile/src/sleep";
 import { download } from "../web/bridge";
 import { readArchive } from "../web/archive";
@@ -307,4 +309,13 @@ test("differing recordings of one night stay selectable without duplicating", ()
   const restored = parse(JSON.parse(JSON.stringify(ns)));
   expect(merge([...restored, full, cut])).toEqual(merge(ns));
   expect(() => parse([{ ...full, alternatives: [{ start, minutes: [] }] }])).toThrow();
+});
+test("charts join a ring's sparse readings but keep per-minute gaps", () => {
+  const minute = [60, 61, NaN, 62, 63];
+  expect(bridge(minute)).toBe(1);
+  expect(line(minute).match(/M/g)).toHaveLength(2);
+  const ring = Array.from({ length: 41 }, (_, i) => (i % 10 ? NaN : 50 + i / 10));
+  expect(bridge(ring)).toBe(30);
+  expect(line(ring, 100, bridge(ring)).match(/M/g)).toHaveLength(1);
+  expect(line([...ring.slice(0, 11), ...Array(40).fill(NaN), 55], 100, 30).match(/M/g)).toHaveLength(2);
 });

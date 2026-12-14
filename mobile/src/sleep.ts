@@ -441,22 +441,40 @@ export function trendReading(unit: string, v: number) {
 }
 export const reading = (v: number, u: string) =>
   Number.isFinite(v) ? Math.round(v) + " " + u : "—";
-export function line(a: number[], h = 100) {
+/** Readings up to `bridge` positions apart are joined; wider gaps break the line. */
+export function line(a: number[], h = 100, bridge = 1) {
   const valid = a.filter(Number.isFinite);
   const min = Math.min(...valid),
     max = Math.max(...valid);
   const y = (v: number) => (max === min ? h / 2 : h - 6 - ((h - 12) * (v - min)) / (max - min));
+  let last = -Infinity;
   return a
-    .map((v, i) =>
-      Number.isFinite(v)
-        ? (i && Number.isFinite(a[i - 1]) ? "L" : "M") +
-          ((1000 * i) / Math.max(1, a.length - 1)).toFixed(2) +
-          " " +
-          y(v).toFixed(2) +
-          "h0.1"
-        : "",
-    )
+    .map((v, i) => {
+      if (!Number.isFinite(v)) return "";
+      const joined = i - last <= bridge;
+      last = i;
+      return (
+        (joined ? "L" : "M") +
+        ((1000 * i) / Math.max(1, a.length - 1)).toFixed(2) +
+        " " +
+        y(v).toFixed(2) +
+        "h0.1"
+      );
+    })
     .join("");
+}
+/**
+ * How far apart readings may be and still join: one minute for a per-minute source, and
+ * three of its usual intervals for one that samples less often, such as a ring.
+ */
+export function bridge(a: number[]) {
+  const at = a.flatMap((v, i) => (Number.isFinite(v) ? [i] : []));
+  const gaps = at
+    .slice(1)
+    .map((i, k) => i - at[k])
+    .sort((x, y) => x - y);
+  const usual = gaps[Math.floor(gaps.length / 2)] ?? 1;
+  return usual > 1 ? 3 * usual : 1;
 }
 export function demo() {
   let seed = 124;

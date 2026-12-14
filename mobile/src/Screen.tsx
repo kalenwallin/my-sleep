@@ -28,8 +28,10 @@ import * as SecureStore from "expo-secure-store";
 import Svg, { Path, Rect, Circle, Line } from "react-native-svg";
 import { host, macRequest, store } from "./mac";
 import { enableNotifications } from "./notify";
+import { connectHealth, openHealthSettings, readHealth } from "./health";
 import {
   type Night,
+  day,
   clock,
   wake,
   date,
@@ -43,6 +45,7 @@ import {
   order,
   duration,
   line,
+  bridge,
   reading,
   breaths,
   respiratoryRate,
@@ -62,20 +65,33 @@ const State = createContext({
   nights: initial,
   goal: 480,
   synced: null as Synced,
+  /** When nights were last read from Health Connect, or null before it is connected. */
+  health: null as Synced,
   /** Why the last automatic Mac sync failed, or "" after a successful one. */
   problem: "",
-  save: (_n: Night[], _g: number, _s?: Synced) => {},
+  /** Why the last automatic Health Connect read failed, or "" after a successful one. */
+  healthProblem: "",
+  save: (_n: Night[], _g: number, _s?: Synced, _h?: Synced) => {},
   add: (_data: unknown, _fromMac: boolean) => {},
+  readHealthNow: async (): Promise<Night[]> => [],
 });
 export function Provider({ children }: { children: ReactNode }) {
   const [nights, setNights] = useState(initial),
     [goal, setGoal] = useState(480),
     [synced, setSynced] = useState<Synced>(null),
+    [health, setHealth] = useState<Synced>(null),
     [problem, setProblem] = useState(""),
+    [healthProblem, setHealthProblem] = useState(""),
     [ready, setReady] = useState(false);
   // Syncs finish after later renders, so they merge into what was saved last, not a stale copy.
-  const latest = useRef({ nights: initial, goal: 480, synced: null as Synced }),
-    pulling = useRef(false);
+  const latest = useRef({
+      nights: initial,
+      goal: 480,
+      synced: null as Synced,
+      health: null as Synced,
+    }),
+    pulling = useRef(false),
+    reading = useRef(false);
   useEffect(() => {
     if (!store.exists) {
       setReady(true);
@@ -94,26 +110,51 @@ export function Provider({ children }: { children: ReactNode }) {
           nights: v.nights.length ? parse(v.nights) : initial,
           goal: v.goal,
           synced: v.synced ?? (paired ? 0 : null),
+          health: v.health ?? null,
         };
         setNights(latest.current.nights);
         setGoal(latest.current.goal);
         setSynced(latest.current.synced);
+        setHealth(latest.current.health);
       })
       .catch(() => Alert.alert("Could not open saved nights"))
       .finally(() => setReady(true));
   }, []);
-  function save(ns: Night[], g: number, s = latest.current.synced) {
-    latest.current = { nights: ns, goal: g, synced: s };
-    store.write(JSON.stringify({ nights: ns === initial ? [] : ns, goal: g, synced: s }));
+  function save(ns: Night[], g: number, s = latest.current.synced, h = latest.current.health) {
+    latest.current = { nights: ns, goal: g, synced: s, health: h };
+    store.write(
+      JSON.stringify({ nights: ns === initial ? [] : ns, goal: g, synced: s, health: h }),
+    );
     setGoal(g);
     setNights(ns);
     setSynced(s);
+    setHealth(h);
   }
   /** Merge imported nights into the saved ones. A Mac sync also records the sync time. */
   function add(data: unknown, fromMac: boolean) {
     const { nights: ns, goal: g, synced: s } = latest.current;
     save(merge([...(ns === initial ? [] : ns), ...parse(data)]), g, fromMac ? Date.now() : s);
     if (fromMac) setProblem("");
+  }
+  /**
+   * Merge sleep from Health Connect into the saved nights. The first read takes everything
+   * Health Connect allows. Later reads go back two days, so sessions an app finishes
+   * writing after a read still arrive; unchanged copies fold into the saved ones.
+   */
+  async function readHealthNow() {
+    if (reading.current) return [];
+    reading.current = true;
+    try {
+      const last = latest.current.health;
+      const found = await readHealth(last ? last / 1000 - 2 * day : 0);
+      const { nights: ns, goal: g, synced: s } = latest.current;
+      const saved = ns === initial ? [] : ns;
+      save(found.length ? merge([...saved, ...found]) : ns, g, s, Date.now());
+      setHealthProblem("");
+      return found;
+    } finally {
+      reading.current = false;
+    }
   }
   // A paired phone pulls from the Mac on launch and whenever it returns to the foreground,
   // at most every 30 seconds, so archives the Mac imports reach the phone like the website.
@@ -137,11 +178,25 @@ export function Provider({ children }: { children: ReactNode }) {
       pulling.current = false;
     }
   });
+  // Once connected, Health Connect is read on the same schedule. It lives on the phone, so
+  // this works without the Mac.
+  const pullHealth = useEffectEvent(async () => {
+    const last = latest.current.health;
+    if (last === null || Date.now() - last < 30000) return;
+    try {
+      await readHealthNow();
+    } catch (e) {
+      setHealthProblem(e instanceof Error ? e.message : String(e));
+    }
+  });
   useEffect(() => {
     if (!ready) return;
     void pull();
+    void pullHealth();
     const subscription = AppState.addEventListener("change", (s) => {
-      if (s === "active") void pull();
+      if (s !== "active") return;
+      void pull();
+      void pullHealth();
     });
     return () => subscription.remove();
   }, [ready]);
@@ -152,7 +207,11 @@ export function Provider({ children }: { children: ReactNode }) {
   }, [paired]);
   if (!ready) return null;
   return (
-    <State.Provider value={{ nights, goal, synced, problem, save, add }}>{children}</State.Provider>
+    <State.Provider
+      value={{ nights, goal, synced, health, problem, healthProblem, save, add, readHealthNow }}
+    >
+      {children}
+    </State.Provider>
   );
 }
 function T({
@@ -280,13 +339,14 @@ function Graph({
 }) {
   if (!data.some(Number.isFinite)) return <T color={muted}>Unavailable</T>;
   const v = data.filter(Number.isFinite);
+  // Night charts join a ring's sparse readings. Trend charts break at nights without data.
   const plot = (
     <Svg width="100%" height={90} viewBox="0 0 1000 100" preserveAspectRatio="none">
       {[10, 50, 90].map((y) => (
         <Line key={y} x1="0" x2="1000" y1={y} y2={y} stroke="#264169" />
       ))}
       <Path
-        d={line(data)}
+        d={line(data, 100, inspection ? bridge(data) : 1)}
         fill="none"
         stroke={color}
         strokeWidth={2}
@@ -732,12 +792,14 @@ function NightPicker({
   );
 }
 export default function Screen({ trend = false }: { trend?: boolean }) {
-  const { nights, goal, synced, problem, save, add } = useContext(State);
+  const { nights, goal, synced, health, problem, healthProblem, save, add, readHealthNow } =
+    useContext(State);
   const [i, select] = useState(0),
     [days, range] = useState(30),
     [settings, show] = useState(false),
     [code, type] = useState(""),
     [busy, loading] = useState(false),
+    [healthNote, note] = useState(""),
     [pad, setPad] = useState<PadStatus>({ status: "idle", stage: "" }),
     // A failed Mac request brings back the pairing code field, in case the Mac was re-paired.
     [failed, fail] = useState(false);
@@ -777,6 +839,30 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
     } catch (e) {
       if (source !== "file") fail(true);
       Alert.alert("Could not load nights", String(e));
+    } finally {
+      loading(false);
+    }
+  }
+  async function importHealth() {
+    loading(true);
+    try {
+      if (!(await connectHealth()))
+        throw Error("MySleep needs access to sleep. Allow it in Health Connect, then try again.");
+      const counts = new Map<string, number>();
+      for (const n of await readHealthNow())
+        for (const s of [n, ...(n.naps ?? [])])
+          counts.set(source(s, 0), (counts.get(source(s, 0)) ?? 0) + 1);
+      note(
+        counts.size
+          ? "Read " +
+              [...counts]
+                .map(([app, c]) => `${c} sleep session${c === 1 ? "" : "s"} from ${app}`)
+                .join(", ")
+          : "No new sleep sessions in Health Connect.",
+      );
+      select(0);
+    } catch (e) {
+      Alert.alert("Could not read Health Connect", e instanceof Error ? e.message : String(e));
     } finally {
       loading(false);
     }
@@ -905,6 +991,30 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
                 {pad.status === "error" && <T color={colors[0]}>{pad.stage}</T>}
               </>
             )}
+            <T size={18} bold>
+              Health Connect on this phone
+            </T>
+            {health === null ? (
+              <T color={muted}>
+                Import sleep that RingConn and other apps save to Health Connect, with heart rate
+                and breathing when they record it. Works without the Mac.
+              </T>
+            ) : (
+              <T color={blue}>Read Health Connect · {new Date(health).toLocaleString()}</T>
+            )}
+            {!!healthNote && <T color={muted}>{healthNote}</T>}
+            {!!healthProblem && health !== null && (
+              <T color={muted}>Automatic read failed: {healthProblem}</T>
+            )}
+            <B
+              label={health === null ? "Import from Health Connect" : "Read Health Connect again"}
+              on={health === null}
+              disabled={busy || pad.status === "running"}
+              press={() => void importHealth()}
+            />
+            {health !== null && (
+              <B label="Health Connect access" press={() => openHealthSettings()} />
+            )}
             <Row>
               <B label="−" press={() => save(nights, Math.max(240, goal - 15))} />
               <T>Goal {duration(goal)}</T>
@@ -920,7 +1030,8 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
                     {
                       text: "Clear",
                       onPress: () => {
-                        save(initial, goal, null);
+                        save(initial, goal, null, null);
+                        note("");
                         fail(false);
                         type("");
                         setPad({ status: "idle", stage: "" });
