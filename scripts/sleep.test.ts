@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test";
 import {
+  draftFor,
+  timeDigits,
+  enterTime,
+  editorState,
+  snapEnd,
+  moveEnd,
+  editedNights,
+  withWake,
+  wake,
   normalize,
   report,
   trends,
@@ -317,5 +326,104 @@ test("charts join a ring's sparse readings but keep per-minute gaps", () => {
   const ring = Array.from({ length: 41 }, (_, i) => (i % 10 ? NaN : 50 + i / 10));
   expect(bridge(ring)).toBe(30);
   expect(line(ring, 100, bridge(ring)).match(/M/g)).toHaveLength(1);
-  expect(line([...ring.slice(0, 11), ...Array(40).fill(NaN), 55], 100, 30).match(/M/g)).toHaveLength(2);
+  expect(
+    line([...ring.slice(0, 11), ...Array(40).fill(NaN), 55], 100, 30).match(/M/g),
+  ).toHaveLength(2);
+});
+
+test("wake edits survive a repeated import without losing the recorded tail", () => {
+  const raw = night(start, 450);
+  for (let i = 360; i < 448; i++) raw.minutes[i].stage = 0;
+  const end = start + 360 * 60;
+  const edits = JSON.parse(JSON.stringify({ [start]: end }));
+  const synced = merge([...parse(JSON.parse(JSON.stringify([raw]))), raw]);
+  const [edited] = editedNights(synced, edits);
+  expect(wake(edited)).toBe(end);
+  expect(report([edited], 480).s.efficiency).toBe(100);
+  expect(stats(edited).total).toBe(360);
+  expect(trends([edited], 7, 480).recent[0].minutes.length).toBe(360);
+  expect(editedNights(synced, {})[0].minutes.length).toBe(450);
+});
+
+test("wake edits preserve naps and reject empty, previous-day or extended results", () => {
+  const n = { ...night(start), naps: [night(start + 54000, 30)] };
+  expect(withWake(n, start)).toBe(n);
+  expect(withWake(n, start + 60)).toBe(n);
+  expect(withWake(n, wake(n) + 60)).toBe(n);
+  expect(withWake(n, start + 3600).naps).toBe(n.naps);
+});
+
+test("dragging snaps to a stage end while a typed time stays exact", () => {
+  const n = night(start, 80);
+  n.minutes.forEach((m, i) => {
+    m.stage = i < 25 ? 1 : i < 60 ? 2 : 3;
+  });
+  expect(snapEnd(n, 10, 30.5)).toBe(25);
+  expect(snapEnd(n, 10, 52)).toBe(60);
+  expect(snapEnd(n, 26, 23)).toBe(60);
+  expect(snapEnd(n, 10, 79)).toBe(80);
+  const draft = moveEnd(n, draftFor(n), snapEnd(n, 10, 52));
+  expect(draft.endText).toBe("12:50 AM");
+  const typed = enterTime(n, draft, "end", "12:47 AM");
+  expect(editorState(n, n, typed).preview.total).toBe(57);
+});
+
+test("both endpoints persist across midnight and invalid time edits cannot save", () => {
+  const n = night(start);
+  const d = enterTime(n, enterTime(n, draftFor(n), "start", "11:58 PM"), "end", "6:06 AM");
+  const state = editorState(n, n, d);
+  expect(state.valid).toBe(true);
+  const [saved] = editedNights(merge([n, n]), JSON.parse(JSON.stringify({ [start]: state.range })));
+  expect(saved.start).toBe(start + 8 * 60);
+  expect(saved.minutes.length).toBe(368);
+  expect(draftFor(saved)).toEqual(d);
+  for (const text of ["23:54", "11:58 PM", "08:30", "24:10", "12:", ""]) {
+    expect(editorState(n, n, enterTime(n, d, "end", text)).valid).toBe(false);
+  }
+  expect(editedNights([n], {})[0]).toBe(n);
+});
+
+test("12-hour entry distinguishes midnight, noon and changes of period", () => {
+  const n = night(start, 800);
+  const d = draftFor(n);
+  expect(d.startText).toBe("11:50 PM");
+  expect(timeDigits("705")).toBe("7:05");
+  expect(timeDigits("10:58")).toBe("10:58");
+  for (const [text, minutes] of [
+    ["12:00 AM", 10],
+    ["12:00 PM", 730],
+    ["1:00 AM", 70],
+    ["1:00 PM", 790],
+  ] as const) {
+    const entered = enterTime(n, d, "end", text);
+    expect(entered.end).toBe(start + minutes * 60);
+    expect(editorState(n, n, entered).valid).toBe(true);
+  }
+  for (const text of ["00:00 PM", "13:30 AM", "2:60 PM", "1:00"]) {
+    expect(editorState(n, n, enterTime(n, d, "end", text)).valid).toBe(false);
+  }
+  expect(moveEnd(n, d, 730).endText).toBe("12:00 PM");
+});
+
+test("Restore original follows unsaved changes and only previews the full recording", () => {
+  const original = night(start);
+  const full = draftFor(original);
+  const trimmed = moveEnd(original, full, 360);
+  expect(editorState(original, original, full).canRestore).toBe(false);
+  for (const draft of [
+    trimmed,
+    enterTime(original, full, "start", "11:58 PM"),
+    enterTime(original, full, "end", "1 AM"),
+  ]) {
+    expect(editorState(original, original, draft).canRestore).toBe(true);
+  }
+  const saved = withWake(original, { start: start + 600, end: trimmed.end });
+  expect(editorState(original, saved, draftFor(saved)).canRestore).toBe(true);
+  const restored = editorState(original, saved, draftFor(original));
+  expect(restored.preview.total).toBe(480);
+  expect(restored.canRestore).toBe(false);
+  expect(restored.valid && restored.changed).toBe(true);
+  expect(restored.range).toBeUndefined();
+  expect(saved.minutes.length).toBe(350);
+  expect(editorState(original, original, full).changed).toBe(false);
 });

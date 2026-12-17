@@ -1,5 +1,6 @@
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import {
+  memo,
   useEffect,
   useEffectEvent,
   useRef,
@@ -31,6 +32,16 @@ import { enableNotifications } from "./notify";
 import { connectHealth, openHealthSettings, readHealth } from "./health";
 import {
   type Night,
+  type WakeEdits,
+  type WakeEditor,
+  editedNights,
+  draftFor,
+  editorState,
+  enterTime,
+  timeDigits,
+  moveEnd,
+  snapEnd,
+  type SleepRange,
   day,
   clock,
   wake,
@@ -63,6 +74,7 @@ const initial: Night[] = demo();
 type Synced = number | null;
 const State = createContext({
   nights: initial,
+  edits: {} as WakeEdits,
   goal: 480,
   synced: null as Synced,
   /** When nights were last read from Health Connect, or null before it is connected. */
@@ -71,12 +83,14 @@ const State = createContext({
   problem: "",
   /** Why the last automatic Health Connect read failed, or "" after a successful one. */
   healthProblem: "",
+  change: (_start: number, _range?: SleepRange) => {},
   save: (_n: Night[], _g: number, _s?: Synced, _h?: Synced) => {},
   add: (_data: unknown, _fromMac: boolean) => {},
   readHealthNow: async (): Promise<Night[]> => [],
 });
 export function Provider({ children }: { children: ReactNode }) {
   const [nights, setNights] = useState(initial),
+    [edits, setEdits] = useState<WakeEdits>({}),
     [goal, setGoal] = useState(480),
     [synced, setSynced] = useState<Synced>(null),
     [health, setHealth] = useState<Synced>(null),
@@ -86,6 +100,7 @@ export function Provider({ children }: { children: ReactNode }) {
   // Syncs finish after later renders, so they merge into what was saved last, not a stale copy.
   const latest = useRef({
       nights: initial,
+      edits: {} as WakeEdits,
       goal: 480,
       synced: null as Synced,
       health: null as Synced,
@@ -108,10 +123,12 @@ export function Provider({ children }: { children: ReactNode }) {
           (await SecureStore.getItemAsync("mac").catch(() => null));
         latest.current = {
           nights: v.nights.length ? parse(v.nights) : initial,
+          edits: v.edits ?? {},
           goal: v.goal,
           synced: v.synced ?? (paired ? 0 : null),
           health: v.health ?? null,
         };
+        setEdits(latest.current.edits);
         setNights(latest.current.nights);
         setGoal(latest.current.goal);
         setSynced(latest.current.synced);
@@ -120,15 +137,28 @@ export function Provider({ children }: { children: ReactNode }) {
       .catch(() => Alert.alert("Could not open saved nights"))
       .finally(() => setReady(true));
   }, []);
-  function save(ns: Night[], g: number, s = latest.current.synced, h = latest.current.health) {
-    latest.current = { nights: ns, goal: g, synced: s, health: h };
-    store.write(
-      JSON.stringify({ nights: ns === initial ? [] : ns, goal: g, synced: s, health: h }),
-    );
+  function save(
+    ns: Night[],
+    g: number,
+    s = latest.current.synced,
+    h = latest.current.health,
+    edits = ns === initial ? {} : latest.current.edits,
+  ) {
+    const data = { nights: ns, goal: g, synced: s, health: h, edits };
+    store.write(JSON.stringify({ ...data, nights: ns === initial ? [] : ns }));
+    latest.current = data;
+    setEdits(edits);
     setGoal(g);
     setNights(ns);
     setSynced(s);
     setHealth(h);
+  }
+  function change(start: number, range?: SleepRange) {
+    const { nights, goal, edits } = latest.current;
+    const next = { ...edits };
+    if (range === undefined) delete next[start];
+    else next[start] = range;
+    save(nights, goal, undefined, undefined, next);
   }
   /** Merge imported nights into the saved ones. A Mac sync also records the sync time. */
   function add(data: unknown, fromMac: boolean) {
@@ -208,7 +238,19 @@ export function Provider({ children }: { children: ReactNode }) {
   if (!ready) return null;
   return (
     <State.Provider
-      value={{ nights, goal, synced, health, problem, healthProblem, save, add, readHealthNow }}
+      value={{
+        nights,
+        edits,
+        change,
+        goal,
+        synced,
+        health,
+        problem,
+        healthProblem,
+        save,
+        add,
+        readHealthNow,
+      }}
     >
       {children}
     </State.Provider>
@@ -364,7 +406,289 @@ function Graph({
     </>
   );
 }
-function NightView({ ns, goal }: { ns: Night[]; goal: number }) {
+const StagePlot = memo(function StagePlot({ night }: { night: Night }) {
+  const a = night.minutes;
+  return (
+    <Svg width="100%" height={126} viewBox={"0 0 " + a.length + " 120"} preserveAspectRatio="none">
+      {order.map((k, i) => (
+        <Path
+          key={k}
+          d={a
+            .map((m, j) => (m.stage === k ? "M" + j + " " + (i * 30 + 14) + "h1.1" : ""))
+            .join("")}
+          stroke={colors[k]}
+          strokeWidth={22}
+        />
+      ))}
+    </Svg>
+  );
+});
+
+function TrimTimeline({
+  night,
+  from,
+  min,
+  length,
+  set,
+}: {
+  night: Night;
+  length: number;
+  from: number;
+  min: number;
+  set: (length: number) => void;
+}) {
+  const width = useRef(0);
+  const full = night.minutes.length;
+  const seek = (x: number) => {
+    if (width.current > 0) set(snapEnd(night, min, (x / width.current) * full));
+  };
+  const drag = usePanGesture({
+    minDistance: 0,
+    shouldCancelWhenOutside: false,
+    runOnJS: true,
+    onBegin: (e) => seek(e.x),
+    onUpdate: (e) => seek(e.x),
+  });
+  return (
+    <>
+      <GestureDetector gesture={drag}>
+        <View
+          onLayout={(e) => {
+            width.current = e.nativeEvent.layout.width;
+          }}
+          style={{ paddingVertical: 12 }}
+          accessible
+          accessibilityRole="adjustable"
+          accessibilityLabel="Wake time"
+          accessibilityValue={{
+            min,
+            max: full,
+            now: length,
+            text: clock(night.start + length * 60),
+          }}
+          accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
+          onAccessibilityAction={(e) =>
+            set(
+              Math.max(
+                min,
+                Math.min(full, length + (e.nativeEvent.actionName === "increment" ? 1 : -1)),
+              ),
+            )
+          }
+        >
+          <View pointerEvents="none">
+            <StagePlot night={night} />
+            {from > 0 && (
+              <View
+                style={{
+                  position: "absolute",
+                  left: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: `${(100 * from) / full}%`,
+                  backgroundColor: "rgba(5,18,40,0.78)",
+                  borderRightWidth: 2,
+                  borderColor: colors[3],
+                }}
+              />
+            )}
+            <View
+              style={{
+                position: "absolute",
+                left: `${(100 * length) / full}%`,
+                right: 0,
+                top: 0,
+                bottom: 0,
+                backgroundColor: "rgba(5,18,40,0.78)",
+              }}
+            >
+              <View
+                style={{
+                  position: "absolute",
+                  left: -1.5,
+                  width: 3,
+                  top: 0,
+                  bottom: 0,
+                  backgroundColor: colors[3],
+                }}
+              />
+              {[0, 1].map((i) => (
+                <View
+                  key={i}
+                  style={{
+                    position: "absolute",
+                    left: -10,
+                    top: i ? "100%" : 0,
+                    marginTop: -10,
+                    width: 20,
+                    height: 20,
+                    borderRadius: 10,
+                    backgroundColor: colors[3],
+                    borderWidth: 2,
+                    borderColor: white,
+                  }}
+                />
+              ))}
+            </View>
+          </View>
+        </View>
+      </GestureDetector>
+      <Row>
+        <T size={12} color={muted}>
+          {clock(night.start)}
+        </T>
+        <T size={12} color={colors[3]}>
+          Drag to trim
+        </T>
+        <T size={12} color={muted}>
+          {clock(wake(night))}
+        </T>
+      </Row>
+    </>
+  );
+}
+
+function SleepEditor({
+  original,
+  change,
+  current,
+  children,
+}: WakeEditor & { current: Night; children: ReactNode }) {
+  const [editing, edit] = useState(false);
+  const [draft, update] = useState(() => draftFor(current));
+  const { full, min, from, length, valid, changed, canRestore, range, preview, end } = editorState(
+    original,
+    current,
+    draft,
+  );
+  const set = (value: number) => update((d) => moveEnd(original, d, value));
+  if (!editing || full < 2)
+    return (
+      <>
+        <Row>
+          <T size={18} bold>
+            Sleep stages
+          </T>
+          {full > 1 && (
+            <B
+              label="Edit"
+              press={() => {
+                update(draftFor(current));
+                edit(true);
+              }}
+            />
+          )}
+        </Row>
+        {children}
+      </>
+    );
+  return (
+    <>
+      <Row>
+        <T bold size={18}>
+          Sleep stages
+        </T>
+        <T color={colors[3]} bold>
+          {clock(end)}
+        </T>
+      </Row>
+      <TrimTimeline night={original} length={length} from={from} min={min} set={set} />
+      <View style={{ flexDirection: "row", gap: 10 }}>
+        {(["start", "end"] as const).map((side) => {
+          const label = side === "start" ? "Start" : "End";
+          const [time, period] = (side === "start" ? draft.startText : draft.endText).split(" ");
+          return (
+            <View key={side} style={{ flex: 1, gap: 5 }}>
+              <T color={muted}>{label}</T>
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  backgroundColor: "#182f54",
+                  borderRadius: 12,
+                }}
+              >
+                <TextInput
+                  accessibilityLabel={label + " time"}
+                  selectTextOnFocus
+                  keyboardType="number-pad"
+                  placeholder="H:MM"
+                  placeholderTextColor={muted}
+                  style={{
+                    flex: 1,
+                    fontSize: 18,
+                    color: white,
+                    textAlign: "center",
+                    minHeight: 48,
+                    paddingHorizontal: 0,
+                  }}
+                  value={time}
+                  onChangeText={(text) =>
+                    update((d) => enterTime(original, d, side, timeDigits(text) + " " + period))
+                  }
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    label + " " + period + ", switch to " + (period === "AM" ? "PM" : "AM")
+                  }
+                  style={{
+                    minWidth: 44,
+                    minHeight: 48,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    borderLeftWidth: 1,
+                    borderColor: "#345079",
+                  }}
+                  onPress={() =>
+                    update((d) =>
+                      enterTime(original, d, side, time + (period === "AM" ? " PM" : " AM")),
+                    )
+                  }
+                >
+                  <T bold color={blue}>
+                    {period}
+                  </T>
+                </Pressable>
+              </View>
+            </View>
+          );
+        })}
+      </View>
+      {valid ? (
+        <>
+          <T color={muted}>{duration(full - length + from)} removed</T>
+          <T>
+            {duration(preview.total)} asleep · {reading(preview.efficiency, "%")} efficient
+          </T>
+        </>
+      ) : (
+        <T color={colors[0]}>
+          Enter a time within the recording and check AM/PM. Keep some sleep and end on the original
+          wake date.
+        </T>
+      )}
+      <View style={{ flexDirection: "row", gap: 6 }}>
+        <View style={{ flex: 1 }}>
+          <B label="Cancel" press={() => edit(false)} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <B
+            label="Save"
+            on
+            disabled={!valid || !changed}
+            press={() => {
+              change(original.start, range);
+              edit(false);
+            }}
+          />
+        </View>
+      </View>
+      {canRestore && <B label="Restore original" press={() => update(draftFor(original))} />}
+    </>
+  );
+}
+function NightView({ ns, goal, original }: { ns: Night[]; goal: number; original: Night }) {
   const options = recordings(ns[0]),
     [pick, setPick] = useState(0);
   return (
@@ -394,14 +718,20 @@ function NightView({ ns, goal }: { ns: Night[]; goal: number }) {
           ))}
         </View>
       )}
-      <NightReport key={pick} ns={[options[pick], ...ns.slice(1)]} goal={goal} />
+      <NightReport
+        original={recordings(original)[pick]}
+        key={pick}
+        ns={[options[pick], ...ns.slice(1)]}
+        goal={goal}
+      />
     </>
   );
 }
-function NightReport({ ns, goal }: { ns: Night[]; goal: number }) {
+function NightReport({ ns, goal, original }: { ns: Night[]; goal: number; original: Night }) {
   const { s, score, parts, avg, count } = report(ns, goal),
     n = ns[0],
     a = n.minutes;
+  const { change } = useContext(State);
   const [open, toggle] = useState(false);
   const sample = (value: number | undefined, unit: string) =>
     value == null ? "No reading" : value + " " + unit;
@@ -459,47 +789,30 @@ function NightReport({ ns, goal }: { ns: Night[]; goal: number }) {
         )}
       </Card>
       <Card>
-        <T size={18} bold>
-          Sleep stages
-        </T>
-        <Inspectable
-          night={n}
-          format={(m) =>
-            [
-              stages[m.stage] ?? (m.stage === 15 ? "Out of bed" : "Unclassified"),
-              reading(m.hr!, "bpm"),
-            ].join(" · ")
-          }
-        >
-          <Svg
-            width="100%"
-            height={126}
-            viewBox={"0 0 " + a.length + " 120"}
-            preserveAspectRatio="none"
+        <SleepEditor key={wake(n)} original={original} change={change} current={n}>
+          <Inspectable
+            night={n}
+            format={(m) =>
+              [
+                stages[m.stage] ?? (m.stage === 15 ? "Out of bed" : "Unclassified"),
+                reading(m.hr!, "bpm"),
+              ].join(" · ")
+            }
           >
-            {order.map((k, i) => (
-              <Path
-                key={k}
-                d={a
-                  .map((m, j) => (m.stage === k ? "M" + j + " " + (i * 30 + 14) + "h1.1" : ""))
-                  .join("")}
-                stroke={colors[k]}
-                strokeWidth={22}
-              />
-            ))}
-          </Svg>
-        </Inspectable>
-        <Row>
-          <T color={muted}>{clock(n.start)}</T>
-          <T color={muted}>Drag to inspect</T>
-          <T color={muted}>{clock(wake(n))}</T>
-        </Row>
-        {order.map((k) => (
-          <Row key={k}>
-            <T color={colors[k]}>● {stages[k]}</T>
-            <T bold>{duration(s.counts[k])}</T>
+            <StagePlot night={n} />
+          </Inspectable>
+          <Row>
+            <T color={muted}>{clock(n.start)}</T>
+            <T color={muted}>Drag to inspect</T>
+            <T color={muted}>{clock(wake(n))}</T>
           </Row>
-        ))}
+          {order.map((k) => (
+            <Row key={k}>
+              <T color={colors[k]}>● {stages[k]}</T>
+              <T bold>{duration(s.counts[k])}</T>
+            </Row>
+          ))}
+        </SleepEditor>
       </Card>
       <Card>
         <Row>
@@ -792,8 +1105,18 @@ function NightPicker({
   );
 }
 export default function Screen({ trend = false }: { trend?: boolean }) {
-  const { nights, goal, synced, health, problem, healthProblem, save, add, readHealthNow } =
-    useContext(State);
+  const {
+    nights: raw,
+    edits,
+    goal,
+    synced,
+    health,
+    problem,
+    healthProblem,
+    save,
+    add,
+    readHealthNow,
+  } = useContext(State);
   const [i, select] = useState(0),
     [days, range] = useState(30),
     [settings, show] = useState(false),
@@ -803,14 +1126,15 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
     [pad, setPad] = useState<PadStatus>({ status: "idle", stage: "" }),
     // A failed Mac request brings back the pairing code field, in case the Mac was re-paired.
     [failed, fail] = useState(false);
+  const nights = editedNights(raw, edits);
   // When a sync brings a newer night, show it, as the website does, instead of whichever
   // night has moved into the selected position.
-  const [newest, setNewest] = useState(nights[0].start);
-  if (newest !== nights[0].start) {
-    setNewest(nights[0].start);
+  const [newest, setNewest] = useState(raw[0].start);
+  if (newest !== raw[0].start) {
+    setNewest(raw[0].start);
     select(0);
   }
-  const sample = nights === initial,
+  const sample = raw === initial,
     idx = Math.min(i, nights.length - 1),
     n = nights[idx];
   const { metrics, groups, recent } = trends(nights, days, goal);
@@ -920,7 +1244,10 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
           <B label={sample ? "Demo · Connect" : "Data & goal"} press={() => show(!settings)} />
         </Row>
       </View>
-      <ScrollView contentContainerStyle={{ gap: 14, padding: 16, paddingTop: 6 }}>
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ gap: 14, padding: 16, paddingTop: 6 }}
+      >
         {settings && (
           <Card>
             <T size={18} bold>
@@ -1016,9 +1343,9 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
               <B label="Health Connect access" press={() => openHealthSettings()} />
             )}
             <Row>
-              <B label="−" press={() => save(nights, Math.max(240, goal - 15))} />
+              <B label="−" press={() => save(raw, Math.max(240, goal - 15))} />
               <T>Goal {duration(goal)}</T>
-              <B label="+" press={() => save(nights, Math.min(720, goal + 15))} />
+              <B label="+" press={() => save(raw, Math.min(720, goal + 15))} />
             </Row>
             {!sample && (
               <B
@@ -1091,7 +1418,12 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
         ) : (
           <>
             <NightPicker nights={nights} index={idx} select={select} />
-            <NightView key={n.start} ns={nights.slice(idx)} goal={goal} />
+            <NightView
+              original={raw[idx]}
+              key={raw[idx].start}
+              ns={nights.slice(idx)}
+              goal={goal}
+            />
           </>
         )}
       </ScrollView>

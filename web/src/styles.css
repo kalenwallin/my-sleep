@@ -844,3 +844,82 @@ code {
 .sleep-facts b {
   color: #eef5ff;
 }
+.end-editor {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0;
+}
+.end-editor .actions {
+  flex-wrap: wrap;
+}
+.stages h3 {
+  flex-wrap: wrap;
+}
+.timeline.trim {
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+.removed {
+  position: absolute;
+  inset: 0 0 0 auto;
+  background: rgba(5, 18, 40, 0.78);
+  border-left: 3px solid #47decd;
+  margin-left: -1.5px;
+  pointer-events: none;
+}
+.removed::before,
+.removed::after {
+  content: "";
+  position: absolute;
+  left: -11px;
+  width: 16px;
+  height: 16px;
+  background: #47decd;
+  border: 2px solid white;
+  border-radius: 50%;
+}
+.removed::before {
+  top: -10px;
+}
+.removed::after {
+  bottom: -10px;
+}
+.removed.before-start {
+  left: 0;
+  right: auto;
+  margin: 0;
+  border: 0;
+  border-right: 2px solid #47decd;
+}
+.before-start::before,
+.before-start::after {
+  display: none;
+}
+.edit-times {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.edit-times label {
+  display: grid;
+  gap: 5px;
+  cursor: pointer;
+  color-scheme: dark;
+}
+.edit-times input {
+  cursor: pointer;
+}
+.edit-times input {
+  width: 5em;
+  text-align: center;
+  padding-inline: 6px;
+  border-radius: 11px 0 0 11px;
+}
+.edit-times select {
+  cursor: pointer;
+  color: #84baff;
+  padding-inline: 8px;
+  border-radius: 0 11px 11px 0;
+  border-left: 1px solid #345079;
+}

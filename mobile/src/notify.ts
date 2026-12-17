@@ -2,7 +2,7 @@ import * as BackgroundTask from "expo-background-task";
 import * as Notifications from "expo-notifications";
 import * as TaskManager from "expo-task-manager";
 import { macRequest, store } from "./mac";
-import { duration, merge, parse, report, wake, type Night } from "./sleep";
+import { duration, editedNights, merge, parse, report, wake, type Night } from "./sleep";
 
 // Loaded from the bundle entry so the task exists when Android starts the app headless.
 const task = "mysleep-new-night";
@@ -26,15 +26,18 @@ const newest = (ns: Night[]) => Math.max(0, ...ns.map(wake));
  */
 export async function checkForNewNight() {
   if (!store.exists) return;
-  const saved = JSON.parse(await store.text());
+  const snapshot = await store.text();
+  const saved = JSON.parse(snapshot);
   // Unpaired phones and demo data have nothing to pull.
   if (saved.synced == null || !saved.nights.length) return;
   const before = parse(saved.nights);
   const { nights: data } = await macRequest("pad-nights");
+  // A foreground edit or sync during the request takes precedence.
+  if (!store.exists || store.textSync() !== snapshot) return;
   const nights = merge([...before, ...parse(data)]);
   store.write(JSON.stringify({ ...saved, nights, synced: Date.now() }));
   if (newest(nights) <= newest(before)) return;
-  const { s, score } = report(nights, saved.goal);
+  const { s, score } = report(editedNights(nights, saved.edits ?? {}), saved.goal);
   await Notifications.scheduleNotificationAsync({
     content: {
       title: "Your sleep report is ready",

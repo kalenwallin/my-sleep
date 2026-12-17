@@ -518,3 +518,131 @@ export function demo() {
     };
   });
 }
+
+// Keep edits separate from imports so a fresh sync can still match the full recording.
+// Earlier versions stored only the end timestamp.
+export type SleepRange = { start: number; end: number };
+export type WakeEdits = Record<number, number | SleepRange>;
+export function earliestEnd(n: Night) {
+  // The calendar groups nights by wake date. Keep the edited night on that date.
+  const midnight = new Date(wake(n) * 1000);
+  midnight.setHours(0, 0, 0, 0);
+  return Math.max(
+    n.minutes.findIndex(isSleep) + 1,
+    1,
+    Math.ceil((midnight.getTime() / 1000 - n.start) / 60),
+  );
+}
+export function withWake(n: Night, edit?: number | SleepRange): Night {
+  if (!edit) return n;
+  const { start, end } = typeof edit === "number" ? { start: n.start, end: edit } : edit;
+  const from = (start - n.start) / 60,
+    to = (end - n.start) / 60;
+  if (
+    !Number.isInteger(from) ||
+    !Number.isInteger(to) ||
+    from < 0 ||
+    from >= to ||
+    to > n.minutes.length ||
+    to < earliestEnd(n)
+  )
+    return n;
+  if (from === 0 && to === n.minutes.length) return n;
+  const minutes = n.minutes.slice(from, to);
+  return minutes.some(isSleep) ? { ...n, start, minutes } : n;
+}
+
+export function timeField(timestamp: number) {
+  const d = new Date(timestamp * 1000);
+  const h = d.getHours();
+  return (h % 12 || 12) + ":" + String(d.getMinutes()).padStart(2, "0") + (h < 12 ? " AM" : " PM");
+}
+
+export function timeDigits(text: string) {
+  const digits = text.replace(/\D/g, "").slice(0, 4);
+  if (digits.length < 3) return digits;
+  return digits.slice(0, -2) + ":" + digits.slice(-2);
+}
+export function draftFor(n: Night) {
+  return {
+    start: n.start,
+    end: wake(n),
+    startText: timeField(n.start),
+    endText: timeField(wake(n)),
+  };
+}
+type Draft = ReturnType<typeof draftFor>;
+
+// Resolve a wall time against the actual recording, including midnight and DST transitions.
+export function enterTime(n: Night, d: Draft, side: "start" | "end", text: string): Draft {
+  const match = /^(0?[1-9]|1[0-2]):([0-5]\d) (AM|PM)$/.exec(text);
+  const next = { ...d, [side + "Text"]: match ? text.replace(/^0/, "") : text };
+  if (!match) return next;
+  const h = (Number(match[1]) % 12) + (match[3] === "PM" ? 12 : 0),
+    m = Number(match[2]);
+  let best = Infinity;
+  for (let t = n.start; t <= wake(n); t += 60) {
+    const date = new Date(t * 1000);
+    if (date.getHours() === h && date.getMinutes() === m && Math.abs(t - d[side]) < best) {
+      best = Math.abs(t - d[side]);
+      next[side] = t;
+    }
+  }
+  return next;
+}
+
+export function editorState(original: Night, current: Night, d: Draft) {
+  const { start, end } = d;
+  const full = original.minutes.length;
+  const from = (start - original.start) / 60,
+    length = (end - original.start) / 60;
+  const first = original.minutes.findIndex((m, i) => i >= from && isSleep(m));
+  const min = Math.max(earliestEnd(original), first < 0 ? full : first + 1);
+  const selected = withWake(original, { start, end });
+  const valid =
+    timeField(start) === d.startText &&
+    timeField(end) === d.endText &&
+    selected.start === start &&
+    wake(selected) === end;
+  return {
+    full,
+    from,
+    length,
+    min,
+    valid,
+    preview: stats(selected),
+    end,
+    changed: start !== current.start || end !== wake(current),
+    canRestore: !valid || from !== 0 || length !== full,
+    range: from === 0 && length === full ? undefined : { start, end },
+  };
+}
+
+// A block ends at the first minute of the next stage. Include the recording's right edge.
+export function snapEnd(n: Night, min: number, position: number) {
+  let closest = n.minutes.length;
+  for (let i = min; i < n.minutes.length; i++) {
+    if (
+      n.minutes[i - 1].stage !== n.minutes[i].stage &&
+      Math.abs(position - i) < Math.abs(position - closest)
+    )
+      closest = i;
+  }
+  return closest;
+}
+export function moveEnd(n: Night, d: Draft, length: number) {
+  const end = n.start + length * 60;
+  return { ...d, end, endText: timeField(end) };
+}
+
+export function editedNights(raw: Night[], edits: WakeEdits) {
+  return raw.map((n) => {
+    const apply = (r: Night) => withWake(r, edits[r.start]);
+    const main = apply(n);
+    return n.alternatives ? { ...main, alternatives: n.alternatives.map(apply) } : main;
+  });
+}
+export type WakeEditor = {
+  original: Night;
+  change: (start: number, range?: SleepRange) => void;
+};

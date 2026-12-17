@@ -1,6 +1,6 @@
 import { NightPicker } from "../NightPicker";
 import { createFileRoute } from "@tanstack/react-router";
-import { useState, useEffect, useRef, type ReactNode } from "react";
+import { memo, type PointerEvent, useState, useEffect, useRef, type ReactNode } from "react";
 import Dexie from "dexie";
 import {
   Moon,
@@ -53,6 +53,16 @@ import {
   recordings,
   source,
   type Night,
+  type WakeEditor,
+  type WakeEdits,
+  editedNights,
+  draftFor,
+  editorState,
+  enterTime,
+  timeDigits,
+  moveEnd,
+  snapEnd,
+  type SleepRange,
 } from "../../../mobile/src/sleep";
 export const Route = createFileRoute("/")({ component: App, ssr: false });
 const db = new Dexie("MySleep");
@@ -141,7 +151,200 @@ function Cursor({ pos, children }: { pos: number; children: ReactNode }) {
     </div>
   );
 }
-function Last({ ns, goal }: { ns: Night[]; goal: number }) {
+const StagePlot = memo(function StagePlot({ night }: { night: Night }) {
+  const a = night.minutes;
+  return (
+    <svg viewBox={"0 0 " + a.length + " 120"} preserveAspectRatio="none">
+      {a.map((v, j) =>
+        j &&
+        v.stage !== a[j - 1].stage &&
+        order.includes(v.stage) &&
+        order.includes(a[j - 1].stage) ? (
+          <path
+            key={j}
+            stroke="#5474a9"
+            strokeWidth="1.3"
+            d={
+              "M" +
+              j +
+              " " +
+              (order.indexOf(a[j - 1].stage) * 30 + 15) +
+              "V" +
+              (order.indexOf(v.stage) * 30 + 15)
+            }
+          />
+        ) : null,
+      )}
+      {order.map((k, row) => (
+        <path
+          key={k}
+          d={a
+            .map((v, j) => (v.stage === k ? "M" + j + " " + (row * 30 + 15) + "h1.1" : ""))
+            .join("")}
+          stroke={colors[k]}
+          strokeWidth="20"
+        />
+      ))}
+    </svg>
+  );
+});
+function SleepEditor({
+  original,
+  change,
+  current,
+  children,
+}: WakeEditor & { current: Night; children: ReactNode }) {
+  const [editing, edit] = useState(false);
+  const [draft, update] = useState(() => draftFor(current));
+  const { full, min, from, length, valid, changed, canRestore, range, preview, end } = editorState(
+    original,
+    current,
+    draft,
+  );
+  const set = (value: number) => update((d) => moveEnd(original, d, value));
+  if (!editing || full < 2)
+    return (
+      <>
+        <h3>
+          <Layers /> Sleep stages <small>Hover or use arrow keys</small>
+          {full > 1 && (
+            <button
+              onClick={() => {
+                update(draftFor(current));
+                edit(true);
+              }}
+            >
+              Edit
+            </button>
+          )}
+        </h3>
+        {children}
+      </>
+    );
+  const seek = (e: PointerEvent<HTMLDivElement>) => {
+    const { left, width } = e.currentTarget.getBoundingClientRect();
+    set(snapEnd(original, min, ((e.clientX - left) * full) / width));
+  };
+
+  return (
+    <div className="end-editor">
+      <h3>
+        <Layers /> Sleep stages <b>Wake time · {clock(end)}</b>
+      </h3>
+      <div className="stageBody">
+        <div>
+          {order.map((k) => (
+            <div className="label" key={k}>
+              {stages[k]}
+            </div>
+          ))}
+        </div>
+        <div
+          className="timeline trim"
+          role="slider"
+          tabIndex={0}
+          aria-label="Wake time"
+          aria-valuemin={min}
+          aria-valuemax={full}
+          aria-valuenow={length}
+          aria-valuetext={clock(end)}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            seek(e);
+          }}
+          onPointerMove={(e) => {
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) seek(e);
+          }}
+          onKeyDown={(e) => {
+            const values: Record<string, number> = {
+              ArrowLeft: length - 1,
+              ArrowRight: length + 1,
+              ArrowUp: length + 1,
+              ArrowDown: length - 1,
+              Home: min,
+              End: full,
+            };
+            if (Object.hasOwn(values, e.key)) {
+              e.preventDefault();
+              set(Math.max(min, Math.min(full, values[e.key])));
+            }
+          }}
+        >
+          <StagePlot night={original} />
+          {from > 0 && (
+            <div className="removed before-start" style={{ width: (100 * from) / full + "%" }} />
+          )}
+          <div className="removed" style={{ left: (100 * length) / full + "%" }} />
+          <div className="ticks">
+            <span>{clock(original.start)}</span>
+            <span>Drag to trim</span>
+            <span>{clock(wake(original))}</span>
+          </div>
+        </div>
+      </div>
+      <div className="edit-times">
+        {(["start", "end"] as const).map((side) => {
+          const label = side === "start" ? "Start" : "End";
+          const [time, period] = (side === "start" ? draft.startText : draft.endText).split(" ");
+          return (
+            <div key={side}>
+              <label htmlFor={side + "-time"}>{label}</label>
+              <input
+                id={side + "-time"}
+                type="text"
+                inputMode="numeric"
+                placeholder="H:MM"
+                value={time}
+                onFocus={(e) => e.target.select()}
+                onChange={(e) => {
+                  const value = timeDigits(e.target.value);
+                  update((d) => enterTime(original, d, side, value + " " + period));
+                }}
+              />
+              <select
+                aria-label={label + " AM or PM"}
+                value={period}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  update((d) => enterTime(original, d, side, time + " " + value));
+                }}
+              >
+                <option>AM</option>
+                <option>PM</option>
+              </select>
+            </div>
+          );
+        })}
+      </div>
+      {valid ? (
+        <span>
+          {duration(full - length + from)} removed · {duration(preview.total)} asleep ·{" "}
+          {reading(preview.efficiency, "%")} efficient
+        </span>
+      ) : (
+        <span role="alert">
+          Choose times within the recording. Keep some sleep and end on the original wake date.
+        </span>
+      )}
+      <div className="actions">
+        <button onClick={() => edit(false)}>Cancel</button>
+        <button
+          className="active"
+          disabled={!valid || !changed}
+          onClick={() => {
+            change(original.start, range);
+            edit(false);
+          }}
+        >
+          Save
+        </button>
+        {canRestore && <button onClick={() => update(draftFor(original))}>Restore original</button>}
+      </div>
+    </div>
+  );
+}
+function Last({ ns, goal, original, change }: WakeEditor & { ns: Night[]; goal: number }) {
   const options = recordings(ns[0]),
     [pick, setPick] = useState(0);
   return (
@@ -167,11 +370,17 @@ function Last({ ns, goal }: { ns: Night[]; goal: number }) {
           ))}
         </div>
       )}
-      <Report key={pick} ns={[options[pick], ...ns.slice(1)]} goal={goal} />
+      <Report
+        original={recordings(original)[pick]}
+        change={change}
+        key={pick}
+        ns={[options[pick], ...ns.slice(1)]}
+        goal={goal}
+      />
     </>
   );
 }
-function Report({ ns, goal }: { ns: Night[]; goal: number }) {
+function Report({ ns, goal, original, change }: WakeEditor & { ns: Night[]; goal: number }) {
   const { s, avg, count, parts, score } = report(ns, goal);
   const n = ns[0],
     a = n.minutes,
@@ -227,89 +436,59 @@ function Report({ ns, goal }: { ns: Night[]; goal: number }) {
         </details>
       </article>
       <article className="stages">
-        <h3>
-          <Layers /> Sleep stages <small>Hover or use arrow keys</small>
-        </h3>
-        <div className="stageBody">
-          <div>
+        <SleepEditor key={wake(n)} original={original} change={change} current={n}>
+          <div className="stageBody">
+            <div>
+              {order.map((k) => (
+                <div key={k} className="label">
+                  {stages[k]}
+                </div>
+              ))}
+            </div>
+            <div
+              className="timeline"
+              role="slider"
+              aria-label="Minute of sleep"
+              aria-valuemin={0}
+              aria-valuemax={a.length - 1}
+              aria-valuenow={Math.max(0, i)}
+              aria-valuetext={times[i] ?? times[0]}
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  set(Math.min(a.length - 1, Math.max(0, i + (e.key === "ArrowLeft" ? -1 : 1))));
+                }
+              }}
+              onFocus={() => set(0)}
+              onBlur={() => set(-1)}
+              onPointerLeave={() => set(-1)}
+              onPointerMove={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                set(
+                  Math.min(a.length - 1, Math.floor(((e.clientX - r.left) * a.length) / r.width)),
+                );
+              }}
+            >
+              <StagePlot night={n} />
+              {m && (
+                <Cursor pos={i / a.length}>
+                  {times[i]} · {stages[m.stage] ?? (m.stage === 15 ? "Out of bed" : "Unclassified")}{" "}
+                  · {reading(m.hr!, "bpm")}
+                </Cursor>
+              )}
+              {ticks}
+            </div>
+          </div>
+          <div className="legend">
             {order.map((k) => (
-              <div key={k} className="label">
-                {stages[k]}
-              </div>
+              <span key={k}>
+                <i style={{ background: colors[k] }} />
+                {stages[k]} <b>{duration(s.counts[k])}</b>
+              </span>
             ))}
           </div>
-          <div
-            className="timeline"
-            role="slider"
-            aria-label="Minute of sleep"
-            aria-valuemin={0}
-            aria-valuemax={a.length - 1}
-            aria-valuenow={Math.max(0, i)}
-            aria-valuetext={times[i] ?? times[0]}
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-                e.preventDefault();
-                set(Math.min(a.length - 1, Math.max(0, i + (e.key === "ArrowLeft" ? -1 : 1))));
-              }
-            }}
-            onFocus={() => set(0)}
-            onBlur={() => set(-1)}
-            onPointerLeave={() => set(-1)}
-            onPointerMove={(e) => {
-              const r = e.currentTarget.getBoundingClientRect();
-              set(Math.min(a.length - 1, Math.floor(((e.clientX - r.left) * a.length) / r.width)));
-            }}
-          >
-            <svg viewBox={"0 0 " + a.length + " 120"} preserveAspectRatio="none">
-              {a.map((v, j) =>
-                j &&
-                v.stage !== a[j - 1].stage &&
-                order.includes(v.stage) &&
-                order.includes(a[j - 1].stage) ? (
-                  <path
-                    key={j}
-                    stroke="#5474a9"
-                    strokeWidth="1.3"
-                    d={
-                      "M" +
-                      j +
-                      " " +
-                      (order.indexOf(a[j - 1].stage) * 30 + 15) +
-                      "V" +
-                      (order.indexOf(v.stage) * 30 + 15)
-                    }
-                  />
-                ) : null,
-              )}
-              {order.map((k, row) => (
-                <path
-                  key={k}
-                  d={a
-                    .map((v, j) => (v.stage === k ? "M" + j + " " + (row * 30 + 15) + "h1.1" : ""))
-                    .join("")}
-                  stroke={colors[k]}
-                  strokeWidth="20"
-                />
-              ))}
-            </svg>
-            {m && (
-              <Cursor pos={i / a.length}>
-                {times[i]} · {stages[m.stage] ?? (m.stage === 15 ? "Out of bed" : "Unclassified")} ·{" "}
-                {reading(m.hr!, "bpm")}
-              </Cursor>
-            )}
-            {ticks}
-          </div>
-        </div>
-        <div className="legend">
-          {order.map((k) => (
-            <span key={k}>
-              <i style={{ background: colors[k] }} />
-              {stages[k]} <b>{duration(s.counts[k])}</b>
-            </span>
-          ))}
-        </div>
+        </SleepEditor>
       </article>
       <article className="half">
         <h3>
@@ -503,7 +682,8 @@ function Trends({ ns, goal }: { ns: Night[]; goal: number }) {
   );
 }
 function App() {
-  const [ns, set] = useState(samples),
+  const [raw, set] = useState(samples),
+    [edits, setEdits] = useState<WakeEdits>({}),
     [idx, select] = useState(0),
     [trend, tab] = useState(false),
     [busy, working] = useState(false),
@@ -598,6 +778,7 @@ function App() {
   }
   useEffect(() => {
     void run(async () => {
+      setEdits(JSON.parse(localStorage.getItem("wakeEdits") ?? "{}"));
       target(Number(localStorage.getItem("goal")) || 480);
       const nights = await records.toArray();
       if (nights.length) set(merge(nights));
@@ -619,7 +800,15 @@ function App() {
     document.addEventListener("visibilitychange", check);
     return () => document.removeEventListener("visibilitychange", check);
   }, []);
-  const sample = ns === samples;
+  const sample = raw === samples;
+  const ns = editedNights(raw, edits);
+  function change(start: number, range?: SleepRange) {
+    const next = { ...edits };
+    if (range === undefined) delete next[start];
+    else next[start] = range;
+    if (!sample) localStorage.setItem("wakeEdits", JSON.stringify(next));
+    setEdits(next);
+  }
   return (
     <>
       <header>
@@ -668,7 +857,13 @@ function App() {
         {trend ? (
           <Trends ns={ns} goal={goal} />
         ) : (
-          <Last key={ns[idx].start} ns={ns.slice(idx)} goal={goal} />
+          <Last
+            original={raw[idx]}
+            change={change}
+            key={ns[idx].start}
+            ns={ns.slice(idx)}
+            goal={goal}
+          />
         )}
       </main>
       <dialog ref={modal} className="data">
@@ -903,7 +1098,7 @@ function App() {
                   const a = document.createElement("a");
                   a.download = "mysleep.json";
                   a.href = URL.createObjectURL(
-                    new Blob([JSON.stringify(ns)], { type: "application/json" }),
+                    new Blob([JSON.stringify(raw)], { type: "application/json" }),
                   );
                   a.click();
                   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -927,6 +1122,8 @@ function App() {
                     await api("disconnect");
                     await records.clear();
                     update({ connected: false, paired: false, nights: 0 });
+                    localStorage.removeItem("wakeEdits");
+                    setEdits({});
                     set(samples);
                     select(0);
                     pair("");
