@@ -4,14 +4,19 @@ import {
   timeDigits,
   enterTime,
   editorState,
-  snapEnd,
-  moveEnd,
+  snapTrim,
+  nearestHandle,
+  moveHandle,
+  approveRecording,
+  approvedNights,
   editedNights,
   withWake,
   wake,
   normalize,
   report,
   trends,
+  chartIndex,
+  trendReading,
   stats,
   parse,
   merge,
@@ -19,6 +24,7 @@ import {
   day,
   demo,
   recordings,
+  recordingOptions,
   tag,
   line,
   bridge,
@@ -59,10 +65,48 @@ test("calendar window excludes selected night and days before the baseline", () 
   expect(report(ns.slice(0, 1)).score).toBe(100);
   expect(report(demo()).count).toBe(30);
 });
-test("debt counts recorded shortfalls without crediting long nights", () => {
+test("debt excludes out-of-window nights and never goes below zero", () => {
   const t = trends([night(start, 460), night(start - day, 520), night(start - 8 * day, 240)], 7);
-  expect(t.metrics[0].value).toBe("20m");
-  expect(t.groups.map((g) => g.count)).toEqual([1, 1]);
+  expect(t.metrics[0].value).toBe("0m");
+  expect(t.groups.map((g) => g.count)).toEqual([2, 1, 1]);
+  expect(t.groups[0].total).toBe("8h 10m");
+});
+test("ten and six hours balance in either order within the selected period", () => {
+  for (const [first, second] of [
+    [600, 360],
+    [360, 600],
+  ]) {
+    const ns = [night(start, second), night(start - day, first)];
+    const debt = trends(ns, 7).metrics[0];
+    expect(debt.value).toBe("0m");
+    expect(debt.data).toEqual([first - 480, second - 480]);
+    expect(trends(ns, 7, 510).metrics[0].value).toBe("1h 0m");
+  }
+  expect(trends([night(start, 360), night(start - 7 * day, 600)], 7).metrics[0].value).toBe(
+    "2h 0m",
+  );
+});
+test("sleeping nap minutes can offset another day’s shortfall", () => {
+  const nap = night(start + 12 * 3600, 17);
+  nap.minutes[5].stage = 0;
+  nap.minutes[6].stage = -1;
+  const ns = [
+    { ...night(start, 450), naps: [nap] },
+    { ...night(start - day, 480), naps: [night(start - day + 12 * 3600, 30)] },
+    { ...night(start - 2 * day, 420), naps: [night(start - 2 * day + 12 * 3600, 60)] },
+    { ...night(start - 3 * day, 360), naps: [night(start - 3 * day + 12 * 3600, 30)] },
+  ];
+  const debt = trends(ns, 7).metrics[0];
+  expect(debt.data).toEqual([-90, 0, 30, -15]);
+  expect(debt.value).toBe("1h 15m");
+  expect(trends(ns, 7, 450).metrics[0].data).toEqual([-60, 30, 60, 15]);
+});
+test("all days weights each recorded night equally across weekdays and weekends", () => {
+  const { groups } = trends(
+    [night(start, 360), night(start - day, 540), night(start - 2 * day, 540)],
+    7,
+  );
+  expect(groups[0]).toEqual({ name: "All days", count: 3, total: "8h 0m", eff: "100 %" });
 });
 test("same-day nap does not replace main sleep and invalid imports fail", () => {
   expect(merge([night(start), night(start + 12 * 3600, 30)])).toHaveLength(1);
@@ -226,7 +270,7 @@ test("respiratory averages exclude awake, zero and missing samples and missing n
   expect(m.data[0]).toBeNaN();
   expect(stats(night(start)).rr).toBeNaN();
 });
-test("naps survive export and repeated sync without duplicating sessions or changing score or debt", () => {
+test("naps survive export and repeated sync without duplicating sessions or changing score", () => {
   const main = night(start, 420),
     nap = night(start + 12 * 3600, 30),
     second = night(start + 16 * 3600, 20);
@@ -236,7 +280,7 @@ test("naps survive export and repeated sync without duplicating sessions or chan
   expect(merge([...restored, ...ns, nap])).toEqual(ns);
   expect(stats(ns[0]).napMinutes).toBe(50);
   expect(report(ns).score).toBe(report([main]).score);
-  expect(trends(ns, 7).metrics[0].value).toBe("1h 0m");
+  expect(trends(ns, 7).metrics[0].value).toBe("10m");
   expect(trends(ns, 7).metrics.find((m) => m.name === "Naps")?.value).toBe("50m");
   expect(() => parse([{ ...main, naps: [{ start, minutes: [{ stage: 42 }] }] }])).toThrow();
 });
@@ -358,11 +402,11 @@ test("dragging snaps to a stage end while a typed time stays exact", () => {
   n.minutes.forEach((m, i) => {
     m.stage = i < 25 ? 1 : i < 60 ? 2 : 3;
   });
-  expect(snapEnd(n, 10, 30.5)).toBe(25);
-  expect(snapEnd(n, 10, 52)).toBe(60);
-  expect(snapEnd(n, 26, 23)).toBe(60);
-  expect(snapEnd(n, 10, 79)).toBe(80);
-  const draft = moveEnd(n, draftFor(n), snapEnd(n, 10, 52));
+  expect(snapTrim(n, "end", 10, 30.5, 80)).toBe(25);
+  expect(snapTrim(n, "end", 10, 52, 80)).toBe(60);
+  expect(snapTrim(n, "end", 26, 23, 80)).toBe(60);
+  expect(snapTrim(n, "end", 10, 79, 80)).toBe(80);
+  const draft = moveHandle(n, draftFor(n), "end", snapTrim(n, "end", 10, 52, 80));
   expect(draft.endText).toBe("12:50 AM");
   const typed = enterTime(n, draft, "end", "12:47 AM");
   expect(editorState(n, n, typed).preview.total).toBe(57);
@@ -402,13 +446,13 @@ test("12-hour entry distinguishes midnight, noon and changes of period", () => {
   for (const text of ["00:00 PM", "13:30 AM", "2:60 PM", "1:00"]) {
     expect(editorState(n, n, enterTime(n, d, "end", text)).valid).toBe(false);
   }
-  expect(moveEnd(n, d, 730).endText).toBe("12:00 PM");
+  expect(moveHandle(n, d, "end", 730).endText).toBe("12:00 PM");
 });
 
 test("Restore original follows unsaved changes and only previews the full recording", () => {
   const original = night(start);
   const full = draftFor(original);
-  const trimmed = moveEnd(original, full, 360);
+  const trimmed = moveHandle(original, full, "end", 360);
   expect(editorState(original, original, full).canRestore).toBe(false);
   for (const draft of [
     trimmed,
@@ -426,4 +470,113 @@ test("Restore original follows unsaved changes and only previews the full record
   expect(restored.range).toBeUndefined();
   expect(saved.minutes.length).toBe(350);
   expect(editorState(original, original, full).changed).toBe(false);
+});
+
+test("an approved recording stays first after import and counts once in Trends", () => {
+  const mat = night(start);
+  const ring = tag([night(start - 60, 400)], "RingConn")[0];
+  const nap = night(start + 13 * 3600, 30);
+  const raw = merge([mat, ring, nap]);
+  const choices = JSON.parse(JSON.stringify(approveRecording({}, ring)));
+  const ordered = approvedNights(merge([...raw, mat, ring]), choices);
+  expect(recordings(ordered[0]).map((r) => r.start)).toEqual([ring.start, mat.start]);
+  expect(ordered[0].naps).toEqual([nap]);
+  expect(trends(ordered, 30).metrics[0].data).toEqual([-50]);
+  expect(approvedNights(raw, approveRecording(choices, mat))).toEqual(raw);
+  expect(approvedNights([mat], choices)).toEqual([mat]);
+  expect(raw[0].start).toBe(mat.start);
+});
+test("approval distinguishes recordings with identical start and end times", () => {
+  const a = night(start),
+    b = night(start);
+  b.minutes[30].stage = 2;
+  const choices = approveRecording({}, b);
+  for (const input of [
+    [a, b],
+    [b, a],
+  ])
+    expect(approvedNights(merge(input), choices)[0].minutes[30].stage).toBe(2);
+});
+
+test("chart inspection snaps to nights, clamps drags and keeps missing readings in place", () => {
+  expect([-10, 0, 70, 160, 233, 320, 380].map((x) => chartIndex(x, 320, 5))).toEqual([
+    0, 0, 1, 2, 3, 4, 4,
+  ]);
+  expect(chartIndex(240, 320, 1)).toBe(0);
+  expect(chartIndex(320, 320, 90)).toBe(89);
+  expect(trendReading("Beats per minute", NaN)).toBe("—");
+  const unit = trends([night(start)], 7).metrics[0].unit;
+  expect(trendReading(unit, -86)).toBe("1h 26m short");
+  expect(trendReading(unit, 120)).toBe("2h 0m extra");
+  expect(trendReading(unit, 0)).toBe("At goal");
+  expect(trendReading("Minutes from midnight", -125)).toBe("2h 5m before midnight");
+  expect(trendReading("Minutes from midnight", 18)).toBe("18m after midnight");
+});
+
+test("light sleep sits between deep and REM and averages only light minutes", () => {
+  const latest = night(start, 180);
+  latest.minutes[0].stage = 2;
+  latest.minutes[1].stage = 3;
+  const { metrics } = trends([latest, night(start - day, 122)], 7);
+  const i = metrics.findIndex((m) => m.name === "Light sleep");
+  expect(metrics[i - 1].name).toBe("Deep sleep");
+  expect(metrics[i + 1].name).toBe("REM sleep");
+  expect(metrics[i].data).toEqual([122, 178]);
+  expect(metrics[i].value).toBe("2h 30m");
+});
+
+test("every trend has sourced guidance and stage examples scale to recorded sleep", () => {
+  const { metrics } = trends([night(start, 420), night(start - day, 540)], 7);
+  for (const metric of metrics) {
+    expect(metric.guide.url).toStartWith("https://");
+    expect(metric.guide.text.length).toBeGreaterThan(0);
+  }
+  expect(metrics.find((m) => m.name === "Deep sleep")?.guide.text).toContain("2h 0m");
+  expect(metrics.find((m) => m.name === "Light sleep")?.guide.text).toContain("4h 0m");
+  expect(metrics.find((m) => m.name === "REM sleep")?.guide.text).toContain("2h 0m");
+});
+
+test("nap selection and edits preserve sensor samples and main sleep", () => {
+  const [main] = demo();
+  const nap = main.naps![0];
+  const second = night(nap.start + 7200, 15);
+  const raw = { ...main, naps: [nap, second], alternatives: [night(main.start, 400)] };
+  const range = { start: nap.start + 60, end: wake(nap) - 120 };
+  const [edited] = editedNights([raw], { [nap.start]: range });
+  const options = recordingOptions(raw, edited);
+  expect(options.map((o) => o.isNap)).toEqual([false, false, true, true]);
+  expect(options[2].label).toBe("Nap 1");
+  expect(options[2].original).toBe(nap);
+  expect(options[2].night.minutes).toEqual(nap.minutes.slice(1, -2));
+  expect(options[2].night.naps).toBeUndefined();
+  expect(options[3].night).toBe(second);
+  expect(stats(edited).napMinutes).toBe(37);
+  expect(report([edited], 480).score).toBe(report([raw], 480).score);
+  expect(editedNights([raw], {})[0].naps![0].minutes).toHaveLength(25);
+});
+
+test("start and end handles preserve each other across midnight and keep sleep", () => {
+  const n = night(start, 80);
+  n.minutes.forEach((m, i) => {
+    m.stage = i < 25 ? 1 : i < 60 ? 2 : 0;
+  });
+  const draft = draftFor(n);
+  expect(nearestHandle(2, 0, 80)).toBe("start");
+  expect(nearestHandle(78, 0, 80)).toBe("end");
+  const { maxStart } = editorState(n, n, draft);
+  const invalid = editorState(n, n, moveHandle(n, draft, "end", 0));
+  expect(invalid.valid).toBe(false);
+  expect(invalid.maxStart).toBe(0);
+  expect(maxStart).toBe(59);
+  expect(snapTrim(n, "start", maxStart, 90, 3)).toBe(59);
+  expect(snapTrim(n, "start", maxStart, 12, 3)).toBe(12);
+  const moved = moveHandle(n, draft, "start", snapTrim(n, "start", maxStart, 26, 3));
+  expect(moved.startText).toBe("12:15 AM");
+  expect(moved.end).toBe(draft.end);
+  const { min } = editorState(n, n, moved);
+  expect(min).toBe(26);
+  const both = moveHandle(n, moved, "end", snapTrim(n, "end", min, -1, 3));
+  expect(both.start).toBe(moved.start);
+  expect(editorState(n, n, both).valid).toBe(true);
+  expect(editorState(n, n, both).preview.total).toBe(1);
 });

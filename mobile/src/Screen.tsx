@@ -11,6 +11,7 @@ import {
 } from "react";
 import {
   AppState,
+  Linking,
   Image,
   Modal,
   Text,
@@ -32,6 +33,10 @@ import { enableNotifications } from "./notify";
 import { connectHealth, openHealthSettings, readHealth } from "./health";
 import {
   type Night,
+  type Approvals,
+  approveRecording,
+  approvedNights,
+  approvedIndex,
   type WakeEdits,
   type WakeEditor,
   editedNights,
@@ -39,8 +44,10 @@ import {
   editorState,
   enterTime,
   timeDigits,
-  moveEnd,
-  snapEnd,
+  moveHandle,
+  nearestHandle,
+  type TrimSide,
+  snapTrim,
   type SleepRange,
   day,
   clock,
@@ -51,6 +58,10 @@ import {
   parse,
   report,
   trends,
+  sleepGuide,
+  type SleepGuide,
+  trendReading,
+  chartIndex,
   colors,
   stages,
   order,
@@ -62,7 +73,7 @@ import {
   respiratoryRate,
   stats,
   formula,
-  recordings,
+  recordingOptions,
   source,
 } from "./sleep";
 
@@ -75,6 +86,7 @@ type Synced = number | null;
 const State = createContext({
   nights: initial,
   edits: {} as WakeEdits,
+  approvals: {} as Approvals,
   goal: 480,
   synced: null as Synced,
   /** When nights were last read from Health Connect, or null before it is connected. */
@@ -83,6 +95,7 @@ const State = createContext({
   problem: "",
   /** Why the last automatic Health Connect read failed, or "" after a successful one. */
   healthProblem: "",
+  approve: (_recording: Night) => {},
   change: (_start: number, _range?: SleepRange) => {},
   save: (_n: Night[], _g: number, _s?: Synced, _h?: Synced) => {},
   add: (_data: unknown, _fromMac: boolean) => {},
@@ -90,6 +103,7 @@ const State = createContext({
 });
 export function Provider({ children }: { children: ReactNode }) {
   const [nights, setNights] = useState(initial),
+    [approvals, setApprovals] = useState<Approvals>({}),
     [edits, setEdits] = useState<WakeEdits>({}),
     [goal, setGoal] = useState(480),
     [synced, setSynced] = useState<Synced>(null),
@@ -101,6 +115,7 @@ export function Provider({ children }: { children: ReactNode }) {
   const latest = useRef({
       nights: initial,
       edits: {} as WakeEdits,
+      approvals: {} as Approvals,
       goal: 480,
       synced: null as Synced,
       health: null as Synced,
@@ -124,11 +139,13 @@ export function Provider({ children }: { children: ReactNode }) {
         latest.current = {
           nights: v.nights.length ? parse(v.nights) : initial,
           edits: v.edits ?? {},
+          approvals: v.approvals ?? {},
           goal: v.goal,
           synced: v.synced ?? (paired ? 0 : null),
           health: v.health ?? null,
         };
         setEdits(latest.current.edits);
+        setApprovals(latest.current.approvals);
         setNights(latest.current.nights);
         setGoal(latest.current.goal);
         setSynced(latest.current.synced);
@@ -143,11 +160,13 @@ export function Provider({ children }: { children: ReactNode }) {
     s = latest.current.synced,
     h = latest.current.health,
     edits = ns === initial ? {} : latest.current.edits,
+    approvals = ns === initial ? {} : latest.current.approvals,
   ) {
-    const data = { nights: ns, goal: g, synced: s, health: h, edits };
+    const data = { nights: ns, goal: g, synced: s, health: h, edits, approvals };
     store.write(JSON.stringify({ ...data, nights: ns === initial ? [] : ns }));
     latest.current = data;
     setEdits(edits);
+    setApprovals(approvals);
     setGoal(g);
     setNights(ns);
     setSynced(s);
@@ -241,6 +260,18 @@ export function Provider({ children }: { children: ReactNode }) {
       value={{
         nights,
         edits,
+        approvals,
+        approve(recording) {
+          const current = latest.current;
+          save(
+            current.nights,
+            current.goal,
+            undefined,
+            undefined,
+            current.edits,
+            approveRecording(current.approvals, recording),
+          );
+        },
         change,
         goal,
         synced,
@@ -311,10 +342,12 @@ function Row({ children }: { children: ReactNode }) {
 function Card({ children }: { children: ReactNode }) {
   return <View style={css.card}>{children}</View>;
 }
-type Inspection = {
-  night: Night;
-  format: (minute: Night["minutes"][number]) => string;
-};
+type Inspection =
+  | { recent: Night[]; data: number[]; unit: string }
+  | {
+      night: Night;
+      format: (minute: Night["minutes"][number]) => string;
+    };
 type PadStatus = {
   status: "idle" | "running" | "complete" | "error";
   stage: string;
@@ -323,24 +356,35 @@ type PadStatus = {
   cancellable?: boolean;
 };
 
-function Inspectable({ night, format, children }: Inspection & { children: ReactNode }) {
-  const length = night.minutes.length;
-  const [selected, select] = useState(() => Math.floor(length / 2));
+function Inspectable(props: Inspection & { children: ReactNode }) {
+  const { children } = props;
+  const trend = "recent" in props;
+  const length = trend ? props.recent.length : props.night.minutes.length;
+  const [selected, select] = useState(() => (trend ? length - 1 : Math.floor(length / 2)));
   const [inspecting, setInspecting] = useState(false);
   const index = Math.min(selected, length - 1);
-  const label = clock(night.start + index * 60) + " · " + format(night.minutes[index]);
+  const label = trend
+    ? date(props.recent[index]) + " · " + trendReading(props.unit, props.data[index])
+    : clock(props.night.start + index * 60) + " · " + props.format(props.night.minutes[index]);
   const [width, resize] = useState(1);
-  const seek = (x: number) =>
-    select(Math.round(Math.max(0, Math.min(1, x / width)) * (length - 1)));
+  const seek = (x: number) => select(chartIndex(x, width, length));
+  const begin = (event: { x: number }) => {
+    seek(event.x);
+    setInspecting(true);
+  };
   // Each chart owns its native gesture, even when the finger moves outside the plot.
   const inspect = usePanGesture({
-    minDistance: 0,
+    // A swipe before the hold completes should scroll the list of trend cards.
+    activateAfterLongPress: trend ? 250 : 0,
+    minDistance: trend ? 12 : 0,
+    onBegin: (event) => {
+      if (!trend) begin(event);
+    },
+    onActivate: (event) => {
+      if (trend) begin(event);
+    },
     shouldCancelWhenOutside: false,
     runOnJS: true,
-    onBegin: (event) => {
-      seek(event.x);
-      setInspecting(true);
-    },
     onUpdate: (event) => seek(event.x),
     onFinalize: () => setInspecting(false),
   });
@@ -370,6 +414,23 @@ function Inspectable({ night, format, children }: Inspection & { children: React
   );
 }
 
+function Guidance({ guide }: { guide: SleepGuide }) {
+  return (
+    <Pressable
+      accessibilityRole="link"
+      accessibilityLabel={guide.text + ". Open source"}
+      onPress={() => Linking.openURL(guide.url).catch(() => Alert.alert("Unable to open source"))}
+      style={({ pressed }) => [css.guidance, pressed && css.pressed]}
+    >
+      <View style={{ flex: 1 }}>
+        <T size={13} color={blue}>
+          {guide.text}
+        </T>
+      </View>
+      <T color={blue}>↗</T>
+    </Pressable>
+  );
+}
 function Graph({
   data,
   color,
@@ -377,7 +438,7 @@ function Graph({
 }: {
   data: number[];
   color: string;
-  inspection?: Inspection;
+  inspection: Inspection;
 }) {
   if (!data.some(Number.isFinite)) return <T color={muted}>Unavailable</T>;
   const v = data.filter(Number.isFinite);
@@ -388,7 +449,7 @@ function Graph({
         <Line key={y} x1="0" x2="1000" y1={y} y2={y} stroke="#264169" />
       ))}
       <Path
-        d={line(data, 100, inspection ? bridge(data) : 1)}
+        d={line(data, 100, "night" in inspection ? bridge(data) : 1)}
         fill="none"
         stroke={color}
         strokeWidth={2}
@@ -399,7 +460,7 @@ function Graph({
   );
   return (
     <>
-      {inspection ? <Inspectable {...inspection}>{plot}</Inspectable> : plot}
+      <Inspectable {...inspection}>{plot}</Inspectable>
       <T color={muted} size={12}>
         Range {Math.min(...v).toFixed(1)} – {Math.max(...v).toFixed(1)}
       </T>
@@ -428,6 +489,7 @@ function TrimTimeline({
   night,
   from,
   min,
+  maxStart,
   length,
   set,
 }: {
@@ -435,18 +497,24 @@ function TrimTimeline({
   length: number;
   from: number;
   min: number;
-  set: (length: number) => void;
+  maxStart: number;
+  set: (side: TrimSide, value: number) => void;
 }) {
   const width = useRef(0);
+  const active = useRef<TrimSide>("end");
   const full = night.minutes.length;
-  const seek = (x: number) => {
-    if (width.current > 0) set(snapEnd(night, min, (x / width.current) * full));
+  const seek = (x: number, begin = false) => {
+    if (!width.current) return;
+    const scale = full / width.current;
+    if (begin) active.current = nearestHandle(x * scale, from, length);
+    const side = active.current;
+    set(side, snapTrim(night, side, side === "start" ? maxStart : min, x * scale, 8 * scale));
   };
   const drag = usePanGesture({
     minDistance: 0,
     shouldCancelWhenOutside: false,
     runOnJS: true,
-    onBegin: (e) => seek(e.x),
+    onBegin: (e) => seek(e.x, true),
     onUpdate: (e) => seek(e.x),
   });
   return (
@@ -457,79 +525,87 @@ function TrimTimeline({
             width.current = e.nativeEvent.layout.width;
           }}
           style={{ paddingVertical: 12 }}
-          accessible
-          accessibilityRole="adjustable"
-          accessibilityLabel="Wake time"
-          accessibilityValue={{
-            min,
-            max: full,
-            now: length,
-            text: clock(night.start + length * 60),
-          }}
-          accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
-          onAccessibilityAction={(e) =>
-            set(
-              Math.max(
-                min,
-                Math.min(full, length + (e.nativeEvent.actionName === "increment" ? 1 : -1)),
-              ),
-            )
-          }
         >
-          <View pointerEvents="none">
+          <View>
             <StagePlot night={night} />
-            {from > 0 && (
-              <View
-                style={{
-                  position: "absolute",
-                  left: 0,
-                  top: 0,
-                  bottom: 0,
-                  width: `${(100 * from) / full}%`,
-                  backgroundColor: "rgba(5,18,40,0.78)",
-                  borderRightWidth: 2,
-                  borderColor: colors[3],
-                }}
-              />
-            )}
-            <View
-              style={{
-                position: "absolute",
-                left: `${(100 * length) / full}%`,
-                right: 0,
-                top: 0,
-                bottom: 0,
-                backgroundColor: "rgba(5,18,40,0.78)",
-              }}
-            >
-              <View
-                style={{
-                  position: "absolute",
-                  left: -1.5,
-                  width: 3,
-                  top: 0,
-                  bottom: 0,
-                  backgroundColor: colors[3],
-                }}
-              />
-              {[0, 1].map((i) => (
-                <View
-                  key={i}
-                  style={{
-                    position: "absolute",
-                    left: -10,
-                    top: i ? "100%" : 0,
-                    marginTop: -10,
-                    width: 20,
-                    height: 20,
-                    borderRadius: 10,
-                    backgroundColor: colors[3],
-                    borderWidth: 2,
-                    borderColor: white,
-                  }}
-                />
-              ))}
-            </View>
+            {(["start", "end"] as const).map((side) => {
+              const start = side === "start";
+              const now = start ? from : length;
+              const low = start ? 0 : min;
+              const high = start ? maxStart : full;
+              return (
+                <View key={side} style={StyleSheet.absoluteFill} pointerEvents="box-none">
+                  <View
+                    pointerEvents="none"
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      bottom: 0,
+                      left: start ? 0 : `${(100 * now) / full}%`,
+                      right: start ? `${(100 * (full - now)) / full}%` : 0,
+                      backgroundColor: "rgba(5,18,40,0.78)",
+                    }}
+                  />
+                  <View
+                    accessible
+                    accessibilityRole="adjustable"
+                    accessibilityLabel={start ? "Start time" : "Wake time"}
+                    accessibilityValue={{
+                      min: low,
+                      max: high,
+                      now,
+                      text: clock(night.start + now * 60),
+                    }}
+                    accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
+                    onAccessibilityAction={(e) =>
+                      set(
+                        side,
+                        Math.max(
+                          low,
+                          Math.min(high, now + (e.nativeEvent.actionName === "increment" ? 1 : -1)),
+                        ),
+                      )
+                    }
+                    style={{
+                      position: "absolute",
+                      left: `${(100 * now) / full}%`,
+                      top: 0,
+                      bottom: 0,
+                      width: 20,
+                      marginLeft: -10,
+                    }}
+                  >
+                    <View
+                      style={{
+                        position: "absolute",
+                        left: 8.5,
+                        width: 3,
+                        top: 0,
+                        bottom: 0,
+                        backgroundColor: colors[3],
+                      }}
+                    />
+                    {[0, 1].map((i) => (
+                      <View
+                        key={i}
+                        style={{
+                          position: "absolute",
+                          left: 0,
+                          top: i ? "100%" : 0,
+                          marginTop: -10,
+                          width: 20,
+                          height: 20,
+                          borderRadius: 10,
+                          backgroundColor: colors[3],
+                          borderWidth: 2,
+                          borderColor: white,
+                        }}
+                      />
+                    ))}
+                  </View>
+                </View>
+              );
+            })}
           </View>
         </View>
       </GestureDetector>
@@ -538,7 +614,7 @@ function TrimTimeline({
           {clock(night.start)}
         </T>
         <T size={12} color={colors[3]}>
-          Drag to trim
+          Drag either line
         </T>
         <T size={12} color={muted}>
           {clock(wake(night))}
@@ -556,12 +632,10 @@ function SleepEditor({
 }: WakeEditor & { current: Night; children: ReactNode }) {
   const [editing, edit] = useState(false);
   const [draft, update] = useState(() => draftFor(current));
-  const { full, min, from, length, valid, changed, canRestore, range, preview, end } = editorState(
-    original,
-    current,
-    draft,
-  );
-  const set = (value: number) => update((d) => moveEnd(original, d, value));
+  const { full, min, maxStart, from, length, valid, changed, canRestore, range, preview, end } =
+    editorState(original, current, draft);
+  const set = (side: TrimSide, value: number) =>
+    update((d) => moveHandle(original, d, side, value));
   if (!editing || full < 2)
     return (
       <>
@@ -584,15 +658,22 @@ function SleepEditor({
     );
   return (
     <>
-      <Row>
+      <View style={[css.row, { flexWrap: "wrap" }]}>
         <T bold size={18}>
           Sleep stages
         </T>
         <T color={colors[3]} bold>
-          {clock(end)}
+          {clock(draft.start)} – {clock(end)}
         </T>
-      </Row>
-      <TrimTimeline night={original} length={length} from={from} min={min} set={set} />
+      </View>
+      <TrimTimeline
+        night={original}
+        length={length}
+        from={from}
+        maxStart={maxStart}
+        min={min}
+        set={set}
+      />
       <View style={{ flexDirection: "row", gap: 10 }}>
         {(["start", "end"] as const).map((side) => {
           const label = side === "start" ? "Start" : "End";
@@ -689,45 +770,90 @@ function SleepEditor({
   );
 }
 function NightView({ ns, goal, original }: { ns: Night[]; goal: number; original: Night }) {
-  const options = recordings(ns[0]),
-    [pick, setPick] = useState(0);
+  const { approvals, approve } = useContext(State);
+  const approved = approvedIndex(original, approvals) === 0;
+  const options = recordingOptions(original, ns[0]),
+    [selection, setPick] = useState(0),
+    pick = selection < options.length ? selection : 0,
+    selected = options[pick];
   return (
     <>
       {options.length > 1 && (
-        <View style={css.recordings} accessibilityRole="radiogroup">
-          <T color={muted} size={12}>
-            {options.length} recordings of this night
-          </T>
-          {options.map((o, i) => (
-            <Pressable
-              key={i}
-              accessibilityRole="radio"
-              accessibilityState={{ checked: i === pick }}
-              onPress={() => setPick(i)}
-              style={({ pressed }) => [
-                css.recording,
-                pressed && css.pressed,
-                i === pick && css.selected,
-              ]}
-            >
-              <T bold>{source(o, i)}</T>
-              <T size={12} color={i === pick ? white : muted}>
-                {clock(o.start)} – {clock(wake(o))} · {duration(stats(o).total)} asleep
-              </T>
-            </Pressable>
-          ))}
+        <View style={css.recordings}>
+          <View style={css.recordingHeader}>
+            <T medium color={muted} size={13}>
+              {options.length} recordings
+            </T>
+            {!!original.alternatives?.length &&
+              !selected.isNap &&
+              (approved && pick === 0 ? (
+                <T medium color={colors[3]} size={13}>
+                  ✓ Approved for Trends
+                </T>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => approve(selected.original)}
+                  style={({ pressed }) => [css.approve, pressed && css.pressed]}
+                >
+                  <T medium color={blue} size={13}>
+                    Approve for Trends
+                  </T>
+                </Pressable>
+              ))}
+          </View>
+          <View accessibilityRole="radiogroup" style={{ gap: 4 }}>
+            {options.map(({ night: o, label }, i) => (
+              <Pressable
+                key={i}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: i === pick }}
+                onPress={() => setPick(i)}
+                style={({ pressed }) => [
+                  css.recording,
+                  pressed && css.pressed,
+                  i === pick && css.selected,
+                ]}
+              >
+                <Row>
+                  <View style={{ flex: 1 }}>
+                    <T bold>{label}</T>
+                  </View>
+                  {i === 0 && (!approved || pick !== 0) && (
+                    <T size={12} color={pick === 0 ? white : colors[3]}>
+                      {approved ? "✓ Approved" : "In Trends"}
+                    </T>
+                  )}
+                </Row>
+                <T size={12} color={i === pick ? white : muted}>
+                  {clock(o.start)} – {clock(wake(o))} · {duration(stats(o).total)} asleep
+                </T>
+              </Pressable>
+            ))}
+          </View>
         </View>
       )}
       <NightReport
-        original={recordings(original)[pick]}
+        original={selected.original}
         key={pick}
-        ns={[options[pick], ...ns.slice(1)]}
+        isNap={selected.isNap}
+        ns={[selected.night, ...ns.slice(1)]}
         goal={goal}
       />
     </>
   );
 }
-function NightReport({ ns, goal, original }: { ns: Night[]; goal: number; original: Night }) {
+function NightReport({
+  ns,
+  goal,
+  original,
+  isNap,
+}: {
+  isNap: boolean;
+  ns: Night[];
+  goal: number;
+  original: Night;
+}) {
   const { s, score, parts, avg, count } = report(ns, goal),
     n = ns[0],
     a = n.minutes;
@@ -739,31 +865,35 @@ function NightReport({ ns, goal, original }: { ns: Night[]; goal: number; origin
     <>
       <Card>
         <Row>
-          <View style={{ width: 108, height: 108, alignItems: "center", justifyContent: "center" }}>
-            <Svg style={StyleSheet.absoluteFill} viewBox="0 0 108 108" width={108} height={108}>
-              <Circle cx="54" cy="54" r="48" stroke="#203a63" strokeWidth="9" fill="none" />
-              <Circle
-                cx="54"
-                cy="54"
-                r="48"
-                fill="none"
-                stroke={blue}
-                strokeWidth="9"
-                strokeLinecap="round"
-                strokeDasharray={[score * 3.016, 302]}
-                rotation="-90"
-                origin="54,54"
-              />
-            </Svg>
-            <T size={33} bold>
-              {score}
-            </T>
-            <T size={11} color={muted}>
-              Sleep score
-            </T>
-          </View>
+          {!isNap && (
+            <View
+              style={{ width: 108, height: 108, alignItems: "center", justifyContent: "center" }}
+            >
+              <Svg style={StyleSheet.absoluteFill} viewBox="0 0 108 108" width={108} height={108}>
+                <Circle cx="54" cy="54" r="48" stroke="#203a63" strokeWidth="9" fill="none" />
+                <Circle
+                  cx="54"
+                  cy="54"
+                  r="48"
+                  fill="none"
+                  stroke={blue}
+                  strokeWidth="9"
+                  strokeLinecap="round"
+                  strokeDasharray={[score * 3.016, 302]}
+                  rotation="-90"
+                  origin="54,54"
+                />
+              </Svg>
+              <T size={33} bold>
+                {score}
+              </T>
+              <T size={11} color={muted}>
+                Sleep score
+              </T>
+            </View>
+          )}
           <View style={{ gap: 5 }}>
-            <T color={muted}>Time asleep</T>
+            <T color={muted}>{isNap ? "Nap · Time asleep" : "Time asleep"}</T>
             <T size={30} bold>
               {duration(s.total)}
             </T>
@@ -773,8 +903,10 @@ function NightReport({ ns, goal, original }: { ns: Night[]; goal: number; origin
             <T color={colors[3]}>{reading(s.efficiency, "%")} efficient</T>
           </View>
         </Row>
-        <B label={open ? "Hide calculation" : "How was I scored?"} press={() => toggle(!open)} />
-        {open && (
+        {!isNap && (
+          <B label={open ? "Hide calculation" : "How was I scored?"} press={() => toggle(!open)} />
+        )}
+        {!isNap && open && (
           <>
             {parts.map((p) => (
               <View key={p.label}>
@@ -882,7 +1014,8 @@ function NightReport({ ns, goal, original }: { ns: Night[]; goal: number; origin
             </Row>
           ))}
           <T color={muted}>
-            Separate sessions on this wake date. The score and sleep debt use main sleep only.
+            Naps count toward estimated sleep debt across the selected period. Only main sleep
+            affects your score.
           </T>
         </Card>
       )}
@@ -923,28 +1056,30 @@ function NightReport({ ns, goal, original }: { ns: Night[]; goal: number; origin
           <T color={muted}>{clock(wake(n))}</T>
         </Row>
       </Card>
-      <Card>
-        <T bold size={18}>
-          30-day comparison
-        </T>
-        <T color={muted}>Night / average of {count} prior nights</T>
-        {(["total", "efficiency", "hr", "rr", "snore"] as const).map((k, i) => {
-          const fmt = (v: number) =>
-            k === "rr"
-              ? breaths(v)
-              : k === "total" || k === "snore"
-                ? duration(v)
-                : reading(v, ["", "%", "bpm"][i]);
-          return (
-            <Row key={k}>
-              <T>{["Asleep", "Efficiency", "Heart", "Breathing", "Snoring"][i]}</T>
-              <T color={blue}>
-                {fmt(s[k])} / {fmt(avg(k))}
-              </T>
-            </Row>
-          );
-        })}
-      </Card>
+      {!isNap && (
+        <Card>
+          <T bold size={18}>
+            30-day comparison
+          </T>
+          <T color={muted}>Night / average of {count} prior nights</T>
+          {(["total", "efficiency", "hr", "rr", "snore"] as const).map((k, i) => {
+            const fmt = (v: number) =>
+              k === "rr"
+                ? breaths(v)
+                : k === "total" || k === "snore"
+                  ? duration(v)
+                  : reading(v, ["", "%", "bpm"][i]);
+            return (
+              <Row key={k}>
+                <T>{["Asleep", "Efficiency", "Heart", "Breathing", "Snoring"][i]}</T>
+                <T color={blue}>
+                  {fmt(s[k])} / {fmt(avg(k))}
+                </T>
+              </Row>
+            );
+          })}
+        </Card>
+      )}
     </>
   );
 }
@@ -1107,6 +1242,7 @@ function NightPicker({
 export default function Screen({ trend = false }: { trend?: boolean }) {
   const {
     nights: raw,
+    approvals,
     edits,
     goal,
     synced,
@@ -1126,7 +1262,8 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
     [pad, setPad] = useState<PadStatus>({ status: "idle", stage: "" }),
     // A failed Mac request brings back the pairing code field, in case the Mac was re-paired.
     [failed, fail] = useState(false);
-  const nights = editedNights(raw, edits);
+  const ordered = approvedNights(raw, approvals);
+  const nights = editedNights(ordered, edits);
   // When a sync brings a newer night, show it, as the website does, instead of whichever
   // night has moved into the selected position.
   const [newest, setNewest] = useState(raw[0].start);
@@ -1135,8 +1272,7 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
     select(0);
   }
   const sample = raw === initial,
-    idx = Math.min(i, nights.length - 1),
-    n = nights[idx];
+    idx = Math.min(i, nights.length - 1);
   const { metrics, groups, recent } = trends(nights, days, goal);
   async function sync(source: "sleep" | "file" | "pad-nights" = "sleep") {
     loading(true);
@@ -1379,26 +1515,15 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
               <T size={25} bold>
                 Trends
               </T>
-              {[7, 30, 90].map((d) => (
-                <B key={d} label={d + "d"} on={days === d} press={() => range(d)} />
-              ))}
+              <View style={{ flexDirection: "row", gap: 6, marginLeft: "auto" }}>
+                {[7, 30, 90].map((d) => (
+                  <B key={d} label={d + "d"} on={days === d} press={() => range(d)} />
+                ))}
+              </View>
             </Row>
             <T color={muted}>
-              {recent.length} nights · {date(recent[0])} – {date(n)}
+              {recent.length} nights · {date(recent[0])} – {date(recent[recent.length - 1])}
             </T>
-            {metrics.map((m) => (
-              <Card key={m.name}>
-                <T bold size={17}>
-                  {m.name}
-                </T>
-                <T size={26} color={m.color} bold>
-                  {m.value}
-                </T>
-                <T color={muted}>{m.note}</T>
-                <Graph data={m.data} color={m.color} />
-                <T color={muted}>{m.unit}</T>
-              </Card>
-            ))}
             <Card>
               <T bold size={17}>
                 By wake-up day
@@ -1413,14 +1538,40 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
                   </T>
                 </Row>
               ))}
+              <Guidance guide={sleepGuide} />
+              <T size={12} color={muted}>
+                U.S. adult guidance for age 26. Typical values describe adult averages and ranges.
+              </T>
             </Card>
+            <T size={12} color={muted}>
+              Hold a chart and drag to see each night.
+            </T>
+            {metrics.map((m) => (
+              <Card key={m.name}>
+                <T bold size={17}>
+                  {m.name}
+                </T>
+                <T size={26} color={m.color} bold>
+                  {m.value}
+                </T>
+                <T color={muted}>{m.note}</T>
+                <Guidance guide={m.guide} />
+                <Graph
+                  key={days + "-" + recent[recent.length - 1].start}
+                  data={m.data}
+                  color={m.color}
+                  inspection={{ recent, data: m.data, unit: m.unit }}
+                />
+                <T color={muted}>{m.unit}</T>
+              </Card>
+            ))}
           </>
         ) : (
           <>
             <NightPicker nights={nights} index={idx} select={select} />
             <NightView
-              original={raw[idx]}
-              key={raw[idx].start}
+              original={ordered[idx]}
+              key={JSON.stringify([raw[idx].start, approvedIndex(raw[idx], approvals)])}
               ns={nights.slice(idx)}
               goal={goal}
             />
@@ -1503,6 +1654,27 @@ const css = StyleSheet.create({
     borderRadius: 15,
     backgroundColor: "#0a1b37",
   },
+  guidance: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    minHeight: 44,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    backgroundColor: "#182f52",
+    borderRadius: 10,
+  },
+  recordingHeader: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignContent: "center",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 12,
+    minHeight: 44,
+    columnGap: 8,
+  },
+  approve: { minHeight: 44, justifyContent: "center", borderRadius: 8 },
   recording: { gap: 2, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 11 },
   pressed: { backgroundColor: "#224371" },
   selected: { backgroundColor: "#2d60cb" },

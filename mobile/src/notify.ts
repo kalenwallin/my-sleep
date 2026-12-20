@@ -2,7 +2,16 @@ import * as BackgroundTask from "expo-background-task";
 import * as Notifications from "expo-notifications";
 import * as TaskManager from "expo-task-manager";
 import { macRequest, store } from "./mac";
-import { duration, editedNights, merge, parse, report, wake, type Night } from "./sleep";
+import {
+  duration,
+  approvedNights,
+  editedNights,
+  merge,
+  parse,
+  report,
+  wake,
+  type Night,
+} from "./sleep";
 
 // Loaded from the bundle entry so the task exists when Android starts the app headless.
 const task = "mysleep-new-night";
@@ -37,7 +46,10 @@ export async function checkForNewNight() {
   const nights = merge([...before, ...parse(data)]);
   store.write(JSON.stringify({ ...saved, nights, synced: Date.now() }));
   if (newest(nights) <= newest(before)) return;
-  const { s, score } = report(editedNights(nights, saved.edits ?? {}), saved.goal);
+  const { s, score } = report(
+    editedNights(approvedNights(nights, saved.approvals ?? {}), saved.edits ?? {}),
+    saved.goal,
+  );
   await Notifications.scheduleNotificationAsync({
     content: {
       title: "Your sleep report is ready",

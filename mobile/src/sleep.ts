@@ -105,6 +105,27 @@ export function recordings(n: Night): Night[] {
   const { alternatives = [], ...main } = n;
   return [main, ...alternatives.map((alt) => ({ ...alt, ...(n.naps ? { naps: n.naps } : {}) }))];
 }
+// Keep raw sessions paired with their edited views even when a trim moves the start.
+export function recordingOptions(original: Night, current: Night) {
+  const raw = recordings(original);
+  const options = recordings(current).map((night, i) => ({
+    original: raw[i],
+    night,
+    isNap: false,
+    label: night.sources?.length || raw.length > 1 ? source(night, i) : "Main sleep",
+  }));
+  const naps = current.naps ?? [];
+  naps.forEach((night, i) => {
+    const name = naps.length > 1 ? "Nap " + (i + 1) : "Nap";
+    options.push({
+      original: original.naps![i],
+      night,
+      isNap: true,
+      label: night.sources?.length ? name + " · " + source(night, i) : name,
+    });
+  });
+  return options;
+}
 export function source(n: Session, i: number) {
   return n.sources?.length ? n.sources.join(" + ") : "Recording " + (i + 1);
 }
@@ -340,22 +361,40 @@ export function report(nights: Night[], goal = 480) {
 }
 export const formula =
   "Points scale linearly with your sleep goal (60) and efficiency (25). Timing starts at 15 and loses one point every 8 minutes from your prior 30-day mean bedtime, down to zero. Each part is rounded. Without history the first 85 points are scaled to 100.";
+const habits = "https://www.nhlbi.nih.gov/health/sleep-deprivation/healthy-sleep-habits";
+const quality =
+  "https://www.thensf.org/wp-content/uploads/2025/03/ANSI-CTA-NSF-2110-FINAL.pdf#page=12";
+export const sleepGuide = {
+  text: "Recommended for adults · 7–9 hours a night",
+  url: "https://www.nhlbi.nih.gov/health/sleep/how-much-sleep",
+};
+export type SleepGuide = typeof sleepGuide;
 export function trends(ns: Night[], days: number, goal = 480) {
   const recent = ns.filter((n) => calendar(ns[0]) - calendar(n) < days).reverse();
   const rows = recent.map(stats);
+  const averageSleep = mean(rows.map((r) => r.total));
   const beds = mean(rows.map((r) => r.bed));
-  const debt = rows.reduce((sum, r) => sum + Math.max(0, goal - r.total), 0);
+  const dailyBalances = rows.map((r) => r.total + r.napMinutes - goal);
+  const balance = dailyBalances.reduce((sum, minutes) => sum + minutes, 0);
   const metrics = [
     {
-      name: "Sleep debt",
-      unit: "Minutes short",
-      value: duration(debt),
-      data: rows.map((r) => Math.max(0, goal - r.total)),
-      note: "Total nightly shortfall · " + duration(goal) + " goal",
+      name: "Estimated Sleep Debt",
+      guide: {
+        text: "Extra sleep and naps offset shorter nights across the selected period. Only recorded days count.",
+        url: sleepGuide.url,
+      },
+      unit: "Minutes above (+) or below (−) goal",
+      value: duration(Math.max(0, -balance)),
+      data: dailyBalances,
+      note: "Net shortfall · " + duration(goal) + " daily goal",
       color: colors[0],
     },
     {
       name: "Bedtime consistency",
+      guide: {
+        text: "Aim for the same bedtime daily, within about 1 hour on weekends.",
+        url: habits,
+      },
       unit: "Minutes from midnight",
       value: "±" + duration(Math.sqrt(mean(rows.map((r) => (r.bed - beds) ** 2)))),
       data: rows.map((r) => r.bed),
@@ -364,6 +403,7 @@ export function trends(ns: Night[], days: number, goal = 480) {
     },
     {
       name: "Sleep efficiency",
+      guide: { text: "Good sleep quality · 85% or more of time in bed asleep", url: quality },
       unit: "Percent",
       value: Math.round(mean(rows.map((r) => r.efficiency))) + "%",
       data: rows.map((r) => r.efficiency),
@@ -372,22 +412,39 @@ export function trends(ns: Night[], days: number, goal = 480) {
     },
     {
       name: "Resting heart rate",
+      guide: {
+        text: "Typical during sleep · 50–75 bpm",
+        url: "https://health.clevelandclinic.org/sleeping-heart-rate",
+      },
       unit: "Beats per minute",
       value: reading(mean(rows.map((r) => r.hr)), "bpm"),
       data: rows.map((r) => r.hr),
       note: "Estimated by mean sleeping pulse",
       color: "#ff839f",
     },
-    ...(["deep", "rem"] as const).map((k, i) => ({
-      unit: "Minutes",
-      name: i ? "REM sleep" : "Deep sleep",
-      value: duration(mean(rows.map((r) => r[k]))),
-      data: rows.map((r) => r[k]),
-      note: "Average per recorded night",
-      color: colors[i + 2],
-    })),
+    ...[2, 1, 3].map((stage) => {
+      const data = rows.map((r) => r.counts[stage]);
+      // Light sleep combines N1 and N2. These are illustrative adult proportions.
+      const percent = stage === 1 ? 50 : 25;
+      return {
+        unit: "Minutes",
+        name: stages[stage] + " sleep",
+        guide: {
+          text: `Typical · About ${percent}% of sleep (≈${duration((averageSleep * percent) / 100)} at your average sleep duration)`,
+          url: "https://my.clevelandclinic.org/health/body/12148-sleep-basics",
+        },
+        value: duration(mean(data)),
+        data,
+        note: "Average per recorded night",
+        color: colors[stage],
+      };
+    }),
     {
       name: "Respiratory rate",
+      guide: {
+        text: "Typical during sleep · 12–20 breaths/min",
+        url: "https://www.sleepfoundation.org/sleep-apnea/sleep-respiratory-rate",
+      },
       unit: "Breaths per minute",
       value: breaths(mean(rows.map((r) => r.rr))),
       data: rows.map((r) => r.rr),
@@ -396,6 +453,10 @@ export function trends(ns: Night[], days: number, goal = 480) {
     },
     {
       name: "Awakenings",
+      guide: {
+        text: "Quality benchmark · 0–1 wake periods over 5 minutes per night. This chart also counts shorter ones.",
+        url: quality,
+      },
       unit: "Awakenings",
       value: mean(rows.map((r) => r.awakenings)).toFixed(1),
       data: rows.map((r) => r.awakenings),
@@ -404,6 +465,7 @@ export function trends(ns: Night[], days: number, goal = 480) {
     },
     {
       name: "Naps",
+      guide: { text: "If you nap, aim for 20 minutes or less per nap.", url: habits },
       unit: "Minutes",
       value: duration(rows.reduce((sum, r) => sum + r.napMinutes, 0)),
       data: rows.map((r) => r.napMinutes),
@@ -411,22 +473,39 @@ export function trends(ns: Night[], days: number, goal = 480) {
       color: colors[1],
     },
   ];
-  const groups = [false, true].map((w) => {
-    const a = rows.filter((v) => v.weekend === w);
-    return {
-      name: w ? "Weekend" : "Weekday",
-      count: a.length,
-      total: duration(mean(a.map((v) => v.total))),
-      eff: reading(mean(a.map((v) => v.efficiency)), "%"),
-    };
+  const summarize = (name: string, nights: typeof rows) => ({
+    name,
+    count: nights.length,
+    total: duration(mean(nights.map((v) => v.total))),
+    eff: reading(mean(nights.map((v) => v.efficiency)), "%"),
   });
+  const groups = [
+    summarize("All days", rows),
+    summarize(
+      "Weekday",
+      rows.filter((v) => !v.weekend),
+    ),
+    summarize(
+      "Weekend",
+      rows.filter((v) => v.weekend),
+    ),
+  ];
   return { metrics, groups, recent };
+}
+/** Match the evenly spaced samples in line(), including drags past either edge. */
+export function chartIndex(x: number, width: number, length: number) {
+  if (width <= 0 || length <= 1) return 0;
+  return Math.round(Math.max(0, Math.min(1, x / width)) * (length - 1));
 }
 export function trendReading(unit: string, v: number) {
   if (!Number.isFinite(v)) return "—";
   switch (unit) {
     case "Minutes from midnight":
-      return duration(v) + " from midnight";
+      return v === 0
+        ? "Midnight"
+        : duration(Math.abs(v)) + (v < 0 ? " before midnight" : " after midnight");
+    case "Minutes above (+) or below (−) goal":
+      return v === 0 ? "At goal" : duration(Math.abs(v)) + (v < 0 ? " short" : " extra");
     case "Percent":
       return reading(v, "%");
     case "Beats per minute":
@@ -598,6 +677,8 @@ export function editorState(original: Night, current: Night, d: Draft) {
     length = (end - original.start) / 60;
   const first = original.minutes.findIndex((m, i) => i >= from && isSleep(m));
   const min = Math.max(earliestEnd(original), first < 0 ? full : first + 1);
+  let maxStart = Math.max(0, length - 1);
+  while (maxStart > 0 && !isSleep(original.minutes[maxStart])) maxStart--;
   const selected = withWake(original, { start, end });
   const valid =
     timeField(start) === d.startText &&
@@ -609,6 +690,7 @@ export function editorState(original: Night, current: Night, d: Draft) {
     from,
     length,
     min,
+    maxStart,
     valid,
     preview: stats(selected),
     end,
@@ -618,28 +700,93 @@ export function editorState(original: Night, current: Night, d: Draft) {
   };
 }
 
-// A block ends at the first minute of the next stage. Include the recording's right edge.
-export function snapEnd(n: Night, min: number, position: number) {
-  let closest = n.minutes.length;
-  for (let i = min; i < n.minutes.length; i++) {
-    if (
-      n.minutes[i - 1].stage !== n.minutes[i].stage &&
-      Math.abs(position - i) < Math.abs(position - closest)
-    )
+export type TrimSide = "start" | "end";
+
+export function nearestHandle(position: number, from: number, length: number): TrimSide {
+  return Math.abs(position - from) < Math.abs(position - length) ? "start" : "end";
+}
+
+// Snap near stage transitions, but allow minute-level trimming inside long blocks.
+export function snapTrim(
+  n: Night,
+  side: TrimSide,
+  limit: number,
+  position: number,
+  radius: number,
+) {
+  const full = n.minutes.length;
+  const low = side === "start" ? 0 : limit;
+  const high = side === "start" ? limit : full;
+  const target = Math.max(low, Math.min(high, position));
+  let closest = Math.round(target);
+  let distance = radius;
+  for (
+    let i = Math.max(low, Math.ceil(target - radius));
+    i <= Math.min(high, target + radius);
+    i++
+  ) {
+    if (i !== 0 && i !== full && n.minutes[i - 1].stage === n.minutes[i].stage) continue;
+    if (Math.abs(target - i) <= distance) {
       closest = i;
+      distance = Math.abs(target - i);
+    }
   }
   return closest;
 }
-export function moveEnd(n: Night, d: Draft, length: number) {
-  const end = n.start + length * 60;
-  return { ...d, end, endText: timeField(end) };
+
+export function moveHandle(n: Night, d: Draft, side: TrimSide, offset: number) {
+  const time = n.start + offset * 60;
+  return { ...d, [side]: time, [side + "Text"]: timeField(time) };
+}
+
+// Match the original recording before applying time edits. Imports can reorder
+// alternatives, and two devices can start recording in the same minute.
+export type Approvals = Record<number, { start: number; fingerprint: number }>;
+function fingerprint(r: Session) {
+  let hash = 17;
+  for (const m of r.minutes) {
+    hash = Math.imul(hash, 31) + m.stage;
+    for (const k of vitals) hash = Math.imul(hash, 31) + Math.round((m[k] ?? -1) * 100);
+  }
+  return hash;
+}
+export function approveRecording(choices: Approvals, recording: Night) {
+  return {
+    ...choices,
+    [calendar(recording)]: { start: recording.start, fingerprint: fingerprint(recording) },
+  };
+}
+export function approvedIndex(n: Night, choices: Approvals) {
+  const choice = choices[calendar(n)];
+  if (!choice) return -1;
+  const options = recordings(n);
+  const matches = options.filter((r) => r.start === choice.start);
+  const match =
+    matches.length === 1 ? matches[0] : matches.find((r) => fingerprint(r) === choice.fingerprint);
+  return match ? options.indexOf(match) : -1;
+}
+export function approvedNights(raw: Night[], choices: Approvals) {
+  return raw.map((n) => {
+    if (!n.alternatives) return n;
+    const index = approvedIndex(n, choices);
+    if (index <= 0) return n;
+    const { alternatives, naps, ...main } = n;
+    const others = [main, ...alternatives];
+    const [chosen] = others.splice(index, 1);
+    return { ...chosen, alternatives: others, ...(naps ? { naps } : {}) };
+  });
 }
 
 export function editedNights(raw: Night[], edits: WakeEdits) {
   return raw.map((n) => {
     const apply = (r: Night) => withWake(r, edits[r.start]);
     const main = apply(n);
-    return n.alternatives ? { ...main, alternatives: n.alternatives.map(apply) } : main;
+    if (!n.alternatives && !n.naps) return main;
+    return {
+      ...main,
+      ...(n.alternatives ? { alternatives: n.alternatives.map(apply) } : {}),
+      ...(n.naps ? { naps: n.naps.map(apply) } : {}),
+    };
   });
 }
 export type WakeEditor = {

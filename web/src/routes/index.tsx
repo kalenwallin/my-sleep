@@ -44,24 +44,32 @@ import {
   breaths,
   respiratoryRate,
   stats,
+  sleepGuide,
+  type SleepGuide,
   trendReading,
+  chartIndex,
   trends,
   order,
   colors,
   stages,
   line,
-  recordings,
-  source,
+  recordingOptions,
   type Night,
   type WakeEditor,
+  type Approvals,
+  approveRecording,
+  approvedNights,
+  approvedIndex,
   type WakeEdits,
   editedNights,
   draftFor,
   editorState,
   enterTime,
   timeDigits,
-  moveEnd,
-  snapEnd,
+  moveHandle,
+  nearestHandle,
+  type TrimSide,
+  snapTrim,
   type SleepRange,
 } from "../../../mobile/src/sleep";
 export const Route = createFileRoute("/")({ component: App, ssr: false });
@@ -100,6 +108,10 @@ function Chart({
   format: (v: number) => string;
 }) {
   const [i, set] = useState(-1);
+  function inspect(e: PointerEvent<HTMLDivElement>) {
+    const r = e.currentTarget.getBoundingClientRect();
+    set(chartIndex(e.clientX - r.left, r.width, data.length));
+  }
   const valid = data.filter(Number.isFinite);
   if (!valid.length) return <p>No readings available</p>;
   const lo = Math.min(...valid),
@@ -114,10 +126,9 @@ function Chart({
       <div
         className="plot"
         onPointerLeave={() => set(-1)}
-        onPointerMove={(e) => {
-          const r = e.currentTarget.getBoundingClientRect();
-          set(Math.round(((e.clientX - r.left) / r.width) * (data.length - 1)));
-        }}
+        onPointerDown={inspect}
+        onPointerMove={inspect}
+        onPointerCancel={() => set(-1)}
       >
         <svg viewBox="0 0 1000 100" preserveAspectRatio="none">
           <path
@@ -130,7 +141,7 @@ function Chart({
             stroke={color}
           />
         </svg>
-        {i >= 0 && (
+        {i >= 0 && i < data.length && (
           <Cursor pos={i / Math.max(1, data.length - 1)}>
             {labels[i]} · {format(data[i])}
           </Cursor>
@@ -196,12 +207,11 @@ function SleepEditor({
 }: WakeEditor & { current: Night; children: ReactNode }) {
   const [editing, edit] = useState(false);
   const [draft, update] = useState(() => draftFor(current));
-  const { full, min, from, length, valid, changed, canRestore, range, preview, end } = editorState(
-    original,
-    current,
-    draft,
-  );
-  const set = (value: number) => update((d) => moveEnd(original, d, value));
+  const { full, min, maxStart, from, length, valid, changed, canRestore, range, preview, end } =
+    editorState(original, current, draft);
+  const active = useRef<TrimSide>("end");
+  const set = (side: TrimSide, value: number) =>
+    update((d) => moveHandle(original, d, side, value));
   if (!editing || full < 2)
     return (
       <>
@@ -221,15 +231,24 @@ function SleepEditor({
         {children}
       </>
     );
-  const seek = (e: PointerEvent<HTMLDivElement>) => {
+  const seek = (e: PointerEvent<HTMLDivElement>, begin = false) => {
     const { left, width } = e.currentTarget.getBoundingClientRect();
-    set(snapEnd(original, min, ((e.clientX - left) * full) / width));
+    const position = ((e.clientX - left) * full) / width;
+    if (begin) active.current = nearestHandle(position, from, length);
+    const side = active.current;
+    set(
+      side,
+      snapTrim(original, side, side === "start" ? maxStart : min, position, (8 * full) / width),
+    );
   };
 
   return (
     <div className="end-editor">
       <h3>
-        <Layers /> Sleep stages <b>Wake time · {clock(end)}</b>
+        <Layers /> Sleep stages{" "}
+        <b>
+          {clock(draft.start)} – {clock(end)}
+        </b>
       </h3>
       <div className="stageBody">
         <div>
@@ -241,44 +260,58 @@ function SleepEditor({
         </div>
         <div
           className="timeline trim"
-          role="slider"
-          tabIndex={0}
-          aria-label="Wake time"
-          aria-valuemin={min}
-          aria-valuemax={full}
-          aria-valuenow={length}
-          aria-valuetext={clock(end)}
           onPointerDown={(e) => {
-            if (e.button !== 0) return;
+            if (!e.isPrimary || e.button !== 0) return;
             e.currentTarget.setPointerCapture(e.pointerId);
-            seek(e);
+            seek(e, true);
           }}
           onPointerMove={(e) => {
             if (e.currentTarget.hasPointerCapture(e.pointerId)) seek(e);
           }}
-          onKeyDown={(e) => {
-            const values: Record<string, number> = {
-              ArrowLeft: length - 1,
-              ArrowRight: length + 1,
-              ArrowUp: length + 1,
-              ArrowDown: length - 1,
-              Home: min,
-              End: full,
-            };
-            if (Object.hasOwn(values, e.key)) {
-              e.preventDefault();
-              set(Math.max(min, Math.min(full, values[e.key])));
-            }
-          }}
         >
           <StagePlot night={original} />
-          {from > 0 && (
-            <div className="removed before-start" style={{ width: (100 * from) / full + "%" }} />
-          )}
-          <div className="removed" style={{ left: (100 * length) / full + "%" }} />
+          {(["start", "end"] as const).map((side) => {
+            const start = side === "start";
+            const now = start ? from : length;
+            const low = start ? 0 : min;
+            const high = start ? maxStart : full;
+            const position = (100 * now) / full + "%";
+            return (
+              <div
+                key={side}
+                className={start ? "removed before-start" : "removed"}
+                style={start ? { width: position } : { left: position }}
+              >
+                <div
+                  className="trim-handle"
+                  role="slider"
+                  tabIndex={0}
+                  aria-label={start ? "Start time" : "Wake time"}
+                  aria-valuemin={low}
+                  aria-valuemax={high}
+                  aria-valuenow={now}
+                  aria-valuetext={clock(original.start + now * 60)}
+                  onKeyDown={(e) => {
+                    const values: Record<string, number> = {
+                      ArrowLeft: now - 1,
+                      ArrowRight: now + 1,
+                      ArrowUp: now + 1,
+                      ArrowDown: now - 1,
+                      Home: low,
+                      End: high,
+                    };
+                    if (Object.hasOwn(values, e.key)) {
+                      e.preventDefault();
+                      set(side, Math.max(low, Math.min(high, values[e.key])));
+                    }
+                  }}
+                />
+              </div>
+            );
+          })}
           <div className="ticks">
             <span>{clock(original.start)}</span>
-            <span>Drag to trim</span>
+            <span>Drag either line</span>
             <span>{clock(wake(original))}</span>
           </div>
         </div>
@@ -344,43 +377,80 @@ function SleepEditor({
     </div>
   );
 }
-function Last({ ns, goal, original, change }: WakeEditor & { ns: Night[]; goal: number }) {
-  const options = recordings(ns[0]),
-    [pick, setPick] = useState(0);
+function Last({
+  ns,
+  goal,
+  original,
+  change,
+  approved,
+  approve,
+}: WakeEditor & {
+  approved: boolean;
+  approve: (recording: Night) => void;
+  ns: Night[];
+  goal: number;
+}) {
+  const options = recordingOptions(original, ns[0]),
+    [selection, setPick] = useState(0),
+    pick = selection < options.length ? selection : 0,
+    selected = options[pick];
   return (
     <>
       {options.length > 1 && (
-        <div className="switch recordings" role="radiogroup" aria-label="Recordings of this night">
+        <div className="switch recordings">
           <span>
             <Layers /> {options.length} recordings
           </span>
-          {options.map((o, i) => (
-            <button
-              key={i}
-              role="radio"
-              aria-checked={i === pick}
-              className={i === pick ? "active" : ""}
-              onClick={() => setPick(i)}
-            >
-              <b>{source(o, i)}</b>
-              <small>
-                {clock(o.start)} – {clock(wake(o))} · {duration(stats(o).total)} asleep
-              </small>
-            </button>
-          ))}
+          {!!original.alternatives?.length &&
+            !selected.isNap &&
+            (approved && pick === 0 ? (
+              <strong>✓ Approved for Trends</strong>
+            ) : (
+              <button className="approve" onClick={() => approve(selected.original)}>
+                Approve for Trends
+              </button>
+            ))}
+          <div role="radiogroup" aria-label="Recordings for this date">
+            {options.map(({ night: o, label }, i) => (
+              <button
+                key={i}
+                role="radio"
+                aria-checked={i === pick}
+                className={i === pick ? "active" : ""}
+                onClick={() => setPick(i)}
+              >
+                <b>
+                  {label}
+                  {i === 0 && (!approved || pick !== 0) && (
+                    <small>{approved ? "✓ Approved" : "In Trends"}</small>
+                  )}
+                </b>
+                <small>
+                  {clock(o.start)} – {clock(wake(o))} · {duration(stats(o).total)} asleep
+                </small>
+              </button>
+            ))}
+          </div>
         </div>
       )}
       <Report
-        original={recordings(original)[pick]}
+        original={selected.original}
         change={change}
         key={pick}
-        ns={[options[pick], ...ns.slice(1)]}
+        isNap={selected.isNap}
+        ns={[selected.night, ...ns.slice(1)]}
         goal={goal}
       />
     </>
   );
 }
-function Report({ ns, goal, original, change }: WakeEditor & { ns: Night[]; goal: number }) {
+function Report({
+  ns,
+  goal,
+  original,
+  change,
+  isNap,
+}: WakeEditor & { isNap: boolean; ns: Night[]; goal: number }) {
   const { s, avg, count, parts, score } = report(ns, goal);
   const n = ns[0],
     a = n.minutes,
@@ -398,18 +468,28 @@ function Report({ ns, goal, original, change }: WakeEditor & { ns: Night[]; goal
     <div className="layout">
       <article className="score">
         <h3>
-          <Moon /> Sleep score
+          {isNap ? (
+            <>
+              <Sun /> Nap
+            </>
+          ) : (
+            <>
+              <Moon /> Sleep score
+            </>
+          )}
         </h3>
         <div className="summary">
-          <div
-            className="ring"
-            style={{ background: "conic-gradient(#79e5dc,#6597ff " + score + "%,#243e65 0)" }}
-          >
-            <div>
-              <strong>{score}</strong>
-              <small>out of 100</small>
+          {!isNap && (
+            <div
+              className="ring"
+              style={{ background: "conic-gradient(#79e5dc,#6597ff " + score + "%,#243e65 0)" }}
+            >
+              <div>
+                <strong>{score}</strong>
+                <small>out of 100</small>
+              </div>
             </div>
-          </div>
+          )}
           <div>
             <small>Time asleep</small>
             <h2>{duration(s.total)}</h2>
@@ -419,21 +499,23 @@ function Report({ ns, goal, original, change }: WakeEditor & { ns: Night[]; goal
             <p>{reading(s.efficiency, "%")} efficient</p>
           </div>
         </div>
-        <details>
-          <summary>
-            How your score works <ChevronDown />
-          </summary>
-          {parts.map((p) => (
-            <p key={p.label}>
-              <b>
-                {p.label} · {p.value}/{p.max}
-              </b>
-              <br />
-              {p.detail}
-            </p>
-          ))}
-          <small>{formula}</small>
-        </details>
+        {!isNap && (
+          <details>
+            <summary>
+              How your score works <ChevronDown />
+            </summary>
+            {parts.map((p) => (
+              <p key={p.label}>
+                <b>
+                  {p.label} · {p.value}/{p.max}
+                </b>
+                <br />
+                {p.detail}
+              </p>
+            ))}
+            <small>{formula}</small>
+          </details>
+        )}
       </article>
       <article className="stages">
         <SleepEditor key={wake(n)} original={original} change={change} current={n}>
@@ -574,45 +656,60 @@ function Report({ ns, goal, original, change }: WakeEditor & { ns: Night[]; goal
             ))}
           </div>
           <small>
-            Separate sessions on this wake date. The score and sleep debt use main sleep only.
+            Naps count toward estimated sleep debt across the selected period. Only main sleep
+            affects your score.
           </small>
         </article>
       )}
-      <article className="full">
-        <h3>
-          <ChartNoAxesCombined />
-          30-day comparison <small>{count} prior nights</small>
-        </h3>
-        <table>
-          <thead>
-            <tr>
-              <th>Metric</th>
-              <th>This night</th>
-              <th>Average</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(["total", "efficiency", "hr", "rr", "snore"] as const).map((k, j) => {
-              const fmt = (v: number) =>
-                k === "rr"
-                  ? breaths(v)
-                  : k === "total" || k === "snore"
-                    ? duration(v)
-                    : reading(v, ["", "%", "bpm"][j]);
-              return (
-                <tr key={k}>
-                  <td>
-                    {["Time asleep", "Efficiency", "Heart rate", "Respiratory rate", "Snoring"][j]}
-                  </td>
-                  <td>{fmt(s[k])}</td>
-                  <td>{fmt(avg(k))}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </article>
+      {!isNap && (
+        <article className="full">
+          <h3>
+            <ChartNoAxesCombined />
+            30-day comparison <small>{count} prior nights</small>
+          </h3>
+          <table>
+            <thead>
+              <tr>
+                <th>Metric</th>
+                <th>This night</th>
+                <th>Average</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(["total", "efficiency", "hr", "rr", "snore"] as const).map((k, j) => {
+                const fmt = (v: number) =>
+                  k === "rr"
+                    ? breaths(v)
+                    : k === "total" || k === "snore"
+                      ? duration(v)
+                      : reading(v, ["", "%", "bpm"][j]);
+                return (
+                  <tr key={k}>
+                    <td>
+                      {
+                        ["Time asleep", "Efficiency", "Heart rate", "Respiratory rate", "Snoring"][
+                          j
+                        ]
+                      }
+                    </td>
+                    <td>{fmt(s[k])}</td>
+                    <td>{fmt(avg(k))}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </article>
+      )}
     </div>
+  );
+}
+function Guidance({ guide }: { guide: SleepGuide }) {
+  return (
+    <a className="guidance" href={guide.url} target="_blank" rel="noreferrer" title="Open source">
+      {guide.text}
+      <span aria-hidden="true">↗</span>
+    </a>
   );
 }
 function Trends({ ns, goal }: { ns: Night[]; goal: number }) {
@@ -638,23 +735,9 @@ function Trends({ ns, goal }: { ns: Night[]; goal: number }) {
         </div>
       </div>
       <div className="layout">
-        {metrics.map((m) => (
-          <article key={m.name} className="third">
-            <h3>{m.name}</h3>
-            <h2 style={{ color: m.color }}>{m.value}</h2>
-            <small>{m.note}</small>
-            <Chart
-              data={m.data}
-              color={m.color}
-              labels={recent.map((n) => date(n).slice(5))}
-              format={(v) => trendReading(m.unit, v)}
-            />
-            <small>{m.unit}</small>
-          </article>
-        ))}
         <article className="full">
           <h3>
-            Weekday vs weekend <small>Grouped by wake-up day</small>
+            By wake-up day <small>Nightly averages</small>
           </h3>
           <table>
             <thead>
@@ -676,13 +759,33 @@ function Trends({ ns, goal }: { ns: Night[]; goal: number }) {
               ))}
             </tbody>
           </table>
+          <Guidance guide={sleepGuide} />
+          <small>
+            U.S. adult guidance for age 26. Typical values describe adult averages and ranges.
+          </small>
         </article>
+        {metrics.map((m) => (
+          <article key={m.name} className="third">
+            <h3>{m.name}</h3>
+            <h2 style={{ color: m.color }}>{m.value}</h2>
+            <small>{m.note}</small>
+            <Guidance guide={m.guide} />
+            <Chart
+              data={m.data}
+              color={m.color}
+              labels={recent.map((n) => date(n).slice(5))}
+              format={(v) => trendReading(m.unit, v)}
+            />
+            <small>{m.unit}</small>
+          </article>
+        ))}
       </div>
     </>
   );
 }
 function App() {
   const [raw, set] = useState(samples),
+    [approvals, setApprovals] = useState<Approvals>({}),
     [edits, setEdits] = useState<WakeEdits>({}),
     [idx, select] = useState(0),
     [trend, tab] = useState(false),
@@ -778,6 +881,7 @@ function App() {
   }
   useEffect(() => {
     void run(async () => {
+      setApprovals(JSON.parse(localStorage.getItem("approvals") ?? "{}"));
       setEdits(JSON.parse(localStorage.getItem("wakeEdits") ?? "{}"));
       target(Number(localStorage.getItem("goal")) || 480);
       const nights = await records.toArray();
@@ -801,7 +905,8 @@ function App() {
     return () => document.removeEventListener("visibilitychange", check);
   }, []);
   const sample = raw === samples;
-  const ns = editedNights(raw, edits);
+  const ordered = approvedNights(raw, approvals);
+  const ns = editedNights(ordered, edits);
   function change(start: number, range?: SleepRange) {
     const next = { ...edits };
     if (range === undefined) delete next[start];
@@ -858,9 +963,15 @@ function App() {
           <Trends ns={ns} goal={goal} />
         ) : (
           <Last
-            original={raw[idx]}
+            original={ordered[idx]}
             change={change}
-            key={ns[idx].start}
+            key={JSON.stringify([raw[idx].start, approvedIndex(raw[idx], approvals)])}
+            approved={approvedIndex(raw[idx], approvals) >= 0}
+            approve={(recording) => {
+              const next = approveRecording(approvals, recording);
+              if (!sample) localStorage.setItem("approvals", JSON.stringify(next));
+              setApprovals(next);
+            }}
             ns={ns.slice(idx)}
             goal={goal}
           />
@@ -1124,6 +1235,8 @@ function App() {
                     update({ connected: false, paired: false, nights: 0 });
                     localStorage.removeItem("wakeEdits");
                     setEdits({});
+                    localStorage.removeItem("approvals");
+                    setApprovals({});
                     set(samples);
                     select(0);
                     pair("");
