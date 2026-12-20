@@ -166,26 +166,6 @@ const StagePlot = memo(function StagePlot({ night }: { night: Night }) {
   const a = night.minutes;
   return (
     <svg viewBox={"0 0 " + a.length + " 120"} preserveAspectRatio="none">
-      {a.map((v, j) =>
-        j &&
-        v.stage !== a[j - 1].stage &&
-        order.includes(v.stage) &&
-        order.includes(a[j - 1].stage) ? (
-          <path
-            key={j}
-            stroke="#5474a9"
-            strokeWidth="1.3"
-            d={
-              "M" +
-              j +
-              " " +
-              (order.indexOf(a[j - 1].stage) * 30 + 15) +
-              "V" +
-              (order.indexOf(v.stage) * 30 + 15)
-            }
-          />
-        ) : null,
-      )}
       {order.map((k, row) => (
         <path
           key={k}
