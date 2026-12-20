@@ -28,13 +28,18 @@ import { File } from "expo-file-system";
 import * as Picker from "expo-document-picker";
 import * as SecureStore from "expo-secure-store";
 import Svg, { Path, Rect, Circle, Line } from "react-native-svg";
-import { host, macRequest, store } from "./mac";
+import { exchange, host, macRequest, savedSync, store } from "./mac";
 import { enableNotifications } from "./notify";
 import { connectHealth, openHealthSettings, readHealth } from "./health";
 import {
   type Night,
   type Approvals,
-  approveRecording,
+  type Settings,
+  noSettings,
+  mergeSettings,
+  changeApproval,
+  changeEdit,
+  changeGoal,
   approvedNights,
   approvedIndex,
   type WakeEdits,
@@ -83,13 +88,29 @@ const blue = "#84baff",
 const initial: Night[] = demo();
 /** When nights last came from the Mac: null if never, 0 if before sync times were saved. */
 type Synced = number | null;
+type Data = {
+  nights: Night[];
+  settings: Settings;
+  synced: Synced;
+  /** When nights were last read from Health Connect, or null before it is connected. */
+  health: Synced;
+  /** Nights the Mac may not have yet, from Health Connect or a file. */
+  pending: Night[];
+};
+const empty: Data = {
+  nights: initial,
+  settings: noSettings,
+  synced: null,
+  health: null,
+  pending: [],
+};
+type MacPath = "sleep" | "pad-nights";
 const State = createContext({
   nights: initial,
   edits: {} as WakeEdits,
   approvals: {} as Approvals,
   goal: 480,
   synced: null as Synced,
-  /** When nights were last read from Health Connect, or null before it is connected. */
   health: null as Synced,
   /** Why the last automatic Mac sync failed, or "" after a successful one. */
   problem: "",
@@ -97,31 +118,25 @@ const State = createContext({
   healthProblem: "",
   approve: (_recording: Night) => {},
   change: (_start: number, _range?: SleepRange) => {},
-  save: (_n: Night[], _g: number, _s?: Synced, _h?: Synced) => {},
-  add: (_data: unknown, _fromMac: boolean) => {},
+  setGoal: (_goal: number) => {},
+  /** Remove saved nights and unpair, keeping the goal. */
+  clear: () => {},
+  /** Merge nights from a file. They go to the Mac on the next sync. */
+  add: (_data: unknown) => {},
+  /** Send the Mac unsent nights and settings, then merge back what it has. */
+  syncMac: async (_path: MacPath, _code?: string, _auto?: boolean) => {},
   readHealthNow: async (): Promise<Night[]> => [],
 });
 export function Provider({ children }: { children: ReactNode }) {
-  const [nights, setNights] = useState(initial),
-    [approvals, setApprovals] = useState<Approvals>({}),
-    [edits, setEdits] = useState<WakeEdits>({}),
-    [goal, setGoal] = useState(480),
-    [synced, setSynced] = useState<Synced>(null),
-    [health, setHealth] = useState<Synced>(null),
+  const [data, setData] = useState(empty),
     [problem, setProblem] = useState(""),
     [healthProblem, setHealthProblem] = useState(""),
     [ready, setReady] = useState(false);
   // Syncs finish after later renders, so they merge into what was saved last, not a stale copy.
-  const latest = useRef({
-      nights: initial,
-      edits: {} as WakeEdits,
-      approvals: {} as Approvals,
-      goal: 480,
-      synced: null as Synced,
-      health: null as Synced,
-    }),
+  const latest = useRef(empty),
     pulling = useRef(false),
-    reading = useRef(false);
+    reading = useRef(false),
+    pushing = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => {
     if (!store.exists) {
       setReady(true);
@@ -136,54 +151,58 @@ export function Provider({ children }: { children: ReactNode }) {
           v.synced === undefined &&
           v.nights.length &&
           (await SecureStore.getItemAsync("mac").catch(() => null));
+        const { nights: pending, settings } = savedSync(v);
         latest.current = {
           nights: v.nights.length ? parse(v.nights) : initial,
-          edits: v.edits ?? {},
-          approvals: v.approvals ?? {},
-          goal: v.goal,
+          settings,
           synced: v.synced ?? (paired ? 0 : null),
           health: v.health ?? null,
+          pending,
         };
-        setEdits(latest.current.edits);
-        setApprovals(latest.current.approvals);
-        setNights(latest.current.nights);
-        setGoal(latest.current.goal);
-        setSynced(latest.current.synced);
-        setHealth(latest.current.health);
+        setData(latest.current);
       })
       .catch(() => Alert.alert("Could not open saved nights"))
       .finally(() => setReady(true));
   }, []);
-  function save(
-    ns: Night[],
-    g: number,
-    s = latest.current.synced,
-    h = latest.current.health,
-    edits = ns === initial ? {} : latest.current.edits,
-    approvals = ns === initial ? {} : latest.current.approvals,
-  ) {
-    const data = { nights: ns, goal: g, synced: s, health: h, edits, approvals };
-    store.write(JSON.stringify({ ...data, nights: ns === initial ? [] : ns }));
-    latest.current = data;
-    setEdits(edits);
-    setApprovals(approvals);
-    setGoal(g);
-    setNights(ns);
-    setSynced(s);
-    setHealth(h);
+  function save(patch: Partial<Data>) {
+    const next = { ...latest.current, ...patch };
+    store.write(JSON.stringify({ ...next, nights: next.nights === initial ? [] : next.nights }));
+    latest.current = next;
+    setData(next);
   }
-  function change(start: number, range?: SleepRange) {
-    const { nights, goal, edits } = latest.current;
-    const next = { ...edits };
-    if (range === undefined) delete next[start];
-    else next[start] = range;
-    save(nights, goal, undefined, undefined, next);
+  const real = (ns: Night[]) => (ns === initial ? [] : ns);
+  function add(found: unknown) {
+    const { nights, pending } = latest.current,
+      parsed = parse(found);
+    save({ nights: merge([...real(nights), ...parsed]), pending: merge([...pending, ...parsed]) });
   }
-  /** Merge imported nights into the saved ones. A Mac sync also records the sync time. */
-  function add(data: unknown, fromMac: boolean) {
-    const { nights: ns, goal: g, synced: s } = latest.current;
-    save(merge([...(ns === initial ? [] : ns), ...parse(data)]), g, fromMac ? Date.now() : s);
-    if (fromMac) setProblem("");
+  async function syncMac(path: MacPath, code = "", auto = false) {
+    const out = { nights: latest.current.pending, settings: latest.current.settings };
+    const { nights: found, settings: shared } = await exchange(path, out, code);
+    // Clearing phone data during an automatic sync unpairs the phone, so drop the result.
+    if (auto && latest.current.synced === null) return;
+    const { nights, pending, settings } = latest.current;
+    save({
+      nights:
+        Array.isArray(found) && found.length ? merge([...real(nights), ...parse(found)]) : nights,
+      // Changes made during the request are newer than the Mac's copy.
+      settings: shared ? mergeSettings(shared, settings) : settings,
+      // Nights found during the request still need sending.
+      pending: shared ? pending.filter((n) => !out.nights.includes(n)) : pending,
+      synced: Date.now(),
+    });
+    setProblem("");
+  }
+  /**
+   * Save a settings change and send it to a paired Mac a moment later, so the website sees it
+   * without waiting for the next sync. A failed send is retried by the next sync.
+   */
+  function adjust(settings: Settings) {
+    save({ settings });
+    if (!host || latest.current.synced === null) return;
+    clearTimeout(pushing.current);
+    // The pad-nights route returns the Mac's saved nights without asking Withings again.
+    pushing.current = setTimeout(() => void syncMac("pad-nights", "", true).catch(() => {}), 1000);
   }
   /**
    * Merge sleep from Health Connect into the saved nights. The first read takes everything
@@ -196,25 +215,27 @@ export function Provider({ children }: { children: ReactNode }) {
     try {
       const last = latest.current.health;
       const found = await readHealth(last ? last / 1000 - 2 * day : 0);
-      const { nights: ns, goal: g, synced: s } = latest.current;
-      const saved = ns === initial ? [] : ns;
-      save(found.length ? merge([...saved, ...found]) : ns, g, s, Date.now());
+      const { nights, pending } = latest.current;
+      save({
+        ...(found.length
+          ? { nights: merge([...real(nights), ...found]), pending: merge([...pending, ...found]) }
+          : {}),
+        health: Date.now(),
+      });
       setHealthProblem("");
       return found;
     } finally {
       reading.current = false;
     }
   }
-  // A paired phone pulls from the Mac on launch and whenever it returns to the foreground,
+  // A paired phone syncs with the Mac on launch and whenever it returns to the foreground,
   // at most every 30 seconds, so archives the Mac imports reach the phone like the website.
   const pull = useEffectEvent(async () => {
     const last = latest.current.synced;
     if (!host || pulling.current || last === null || Date.now() - last < 30000) return;
     pulling.current = true;
     try {
-      const { nights: data } = await macRequest("sleep");
-      // Clearing phone data during the request unpairs the phone, so drop the result.
-      if (latest.current.synced !== null) add(data, true);
+      await syncMac("sleep", "", true);
     } catch (e) {
       setProblem(
         e instanceof TypeError
@@ -228,7 +249,7 @@ export function Provider({ children }: { children: ReactNode }) {
     }
   });
   // Once connected, Health Connect is read on the same schedule. It lives on the phone, so
-  // this works without the Mac.
+  // this works without the Mac. Reading first lets the Mac sync carry what it found.
   const pullHealth = useEffectEvent(async () => {
     const last = latest.current.health;
     if (last === null || Date.now() - last < 30000) return;
@@ -240,46 +261,53 @@ export function Provider({ children }: { children: ReactNode }) {
   });
   useEffect(() => {
     if (!ready) return;
-    void pull();
-    void pullHealth();
+    const both = () => void pullHealth().finally(() => void pull());
+    both();
     const subscription = AppState.addEventListener("change", (s) => {
-      if (s !== "active") return;
-      void pull();
-      void pullHealth();
+      if (s === "active") both();
     });
     return () => subscription.remove();
   }, [ready]);
   // Paired phones check the Mac in the background and announce each new night.
-  const paired = ready && synced !== null;
+  const paired = ready && data.synced !== null;
   useEffect(() => {
     if (paired) void enableNotifications().catch(() => {});
   }, [paired]);
   if (!ready) return null;
+  const { settings } = data;
   return (
     <State.Provider
       value={{
-        nights,
-        edits,
-        approvals,
-        approve(recording) {
-          const current = latest.current;
-          save(
-            current.nights,
-            current.goal,
-            undefined,
-            undefined,
-            current.edits,
-            approveRecording(current.approvals, recording),
-          );
-        },
-        change,
-        goal,
-        synced,
-        health,
+        nights: data.nights,
+        edits: settings.edits,
+        approvals: settings.approvals,
+        goal: settings.goal ?? 480,
+        synced: data.synced,
+        health: data.health,
         problem,
         healthProblem,
-        save,
+        approve(recording) {
+          adjust(changeApproval(latest.current.settings, recording));
+        },
+        change(start, range) {
+          adjust(changeEdit(latest.current.settings, start, range));
+        },
+        setGoal(goal) {
+          adjust(changeGoal(latest.current.settings, goal));
+        },
+        clear() {
+          const { goal, changed } = latest.current.settings;
+          save({
+            ...empty,
+            settings: {
+              ...noSettings,
+              goal,
+              changed: changed.goal ? { goal: changed.goal } : {},
+            },
+          });
+        },
         add,
+        syncMac,
         readHealthNow,
       }}
     >
@@ -1249,8 +1277,10 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
     health,
     problem,
     healthProblem,
-    save,
+    setGoal,
+    clear,
     add,
+    syncMac,
     readHealthNow,
   } = useContext(State);
   const [i, select] = useState(0),
@@ -1277,23 +1307,20 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
   async function sync(source: "sleep" | "file" | "pad-nights" = "sleep") {
     loading(true);
     try {
-      let data;
       if (source === "file") {
         const pick = await Picker.getDocumentAsync({ copyToCacheDirectory: true });
         if (pick.canceled) return;
         const f = new File(pick.assets[0].uri);
         try {
-          data = JSON.parse(await f.text());
+          add(JSON.parse(await f.text()));
         } finally {
           f.delete();
         }
       } else {
-        const body = await macRequest(source, source === "sleep" ? code : "");
-        data = body.nights;
+        await syncMac(source, source === "sleep" ? code : "");
         type("");
+        fail(false);
       }
-      add(data, source !== "file");
-      if (source !== "file") fail(false);
       select(0);
       show(false);
     } catch (e) {
@@ -1479,9 +1506,9 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
               <B label="Health Connect access" press={() => openHealthSettings()} />
             )}
             <Row>
-              <B label="−" press={() => save(raw, Math.max(240, goal - 15))} />
+              <B label="−" press={() => setGoal(Math.max(240, goal - 15))} />
               <T>Goal {duration(goal)}</T>
-              <B label="+" press={() => save(raw, Math.min(720, goal + 15))} />
+              <B label="+" press={() => setGoal(Math.min(720, goal + 15))} />
             </Row>
             {!sample && (
               <B
@@ -1493,7 +1520,7 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
                     {
                       text: "Clear",
                       onPress: () => {
-                        save(initial, goal, null, null);
+                        clear();
                         note("");
                         fail(false);
                         type("");

@@ -11,10 +11,20 @@ import {
   type FSWatcher,
 } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage } from "node:http";
 import { execFile, execFileSync } from "node:child_process";
 import type { Plugin } from "vite";
-import { day, normalize, merge, parse, tag, type Night, type Segment } from "../mobile/src/sleep";
+import {
+  cleanSettings,
+  day,
+  mergeSettings,
+  normalize,
+  merge,
+  parse,
+  tag,
+  type Night,
+  type Segment,
+} from "../mobile/src/sleep";
 import { readArchive } from "./archive";
 import { PadJob } from "./pad";
 const redirect_uri = "http://localhost:3014/withings/callback";
@@ -82,6 +92,22 @@ function write(name: string, data: unknown) {
   writeFileSync(path + ".tmp", JSON.stringify(data), { mode: 0o600 });
   renameSync(path + ".tmp", path);
 }
+/** A request body as text. Throws past `limit` characters. */
+async function text(req: IncomingMessage, limit: number) {
+  let out = "";
+  for await (const chunk of req) {
+    out += chunk;
+    if (out.length > limit) throw Error("This request is too large.");
+  }
+  return out;
+}
+/** JSON with object keys sorted, so equal nights compare equal whatever order merge built. */
+const canonical = (v: unknown) =>
+  JSON.stringify(v, (_, x) =>
+    x && typeof x === "object" && !Array.isArray(x)
+      ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : x,
+  );
 async function post(path: string, params: Record<string, string>, token?: string) {
   const res = await fetch("https://wbsapi.withings.net/v2/" + path, {
     method: "POST",
@@ -162,6 +188,28 @@ export function bridge(): Plugin {
         scanning: Promise<void> | undefined,
         closed = false;
       const cached = () => read<Night[]>("nights", []);
+      /** Merge another device's goal, edits and approvals into the Mac's copy. */
+      function share(incoming?: unknown) {
+        const stored = cleanSettings(read("settings", {}));
+        if (incoming === undefined) return stored;
+        const next = mergeSettings(stored, cleanSettings(incoming));
+        if (canonical(next) !== canonical(stored)) write("settings", next);
+        return next;
+      }
+      /**
+       * Merge nights sent from the phone or the website. Only nights that changed count as an
+       * import, so a phone resending its last two days of Health Connect isn't announced.
+       */
+      function receive(found: Night[], file: string) {
+        const before = cached(),
+          after = merge([...before, ...found]),
+          old = new Set(before.map(canonical)),
+          changed = after.filter((n) => !old.has(canonical(n))).length;
+        if (!changed) return;
+        write("nights", after);
+        const imports = read<Imports>("imports", { seen: {} });
+        write("imports", { ...imports, last: { file, nights: changed, at: Date.now() } });
+      }
       function keep(
         found: Night[],
         file: string,
@@ -309,9 +357,21 @@ export function bridge(): Plugin {
             res.end(JSON.stringify({ ...padJob.status(), cancelled }));
             return;
           }
+          // Phones send nights the Mac may lack, from Health Connect or a file, and their
+          // settings. Older builds send nothing. One bad night must not stall every sync.
+          const sent = JSON.parse((await text(req, 2 ** 27)) || "{}");
+          const found = (Array.isArray(sent.nights) ? sent.nights : []).flatMap((n: unknown) => {
+            try {
+              return parse([n]);
+            } catch {
+              return [];
+            }
+          });
+          receive(found, "Your phone");
+          const settings = share(sent.settings);
           const nights = req.url === "/pad-nights" ? cached() : await load();
           res.setHeader("Content-Type", "application/json");
-          res.end(JSON.stringify({ nights, token }));
+          res.end(JSON.stringify({ nights, settings, token }));
         } catch {
           res.writeHead(502, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: "Could not complete the request on your Mac." }));
@@ -436,6 +496,14 @@ export function bridge(): Plugin {
             case "/withings/nights":
               await scanned();
               return send(cached());
+            case "/withings/settings":
+              return send(share(JSON.parse(await text(req, 2 ** 22))));
+            case "/withings/merge":
+              receive(
+                parse(JSON.parse(await text(req, 2 ** 27))),
+                (url.searchParams.get("name") || "Uploaded file").slice(0, 120),
+              );
+              return send(cached());
             case "/withings/import": {
               const chunks: Buffer[] = [];
               let size = 0;
@@ -510,7 +578,7 @@ export function bridge(): Plugin {
               pairing = "";
               disable();
               service.close();
-              for (const f of ["account", "nights", "phone"])
+              for (const f of ["account", "nights", "phone", "settings"])
                 rmSync(dir + "/" + f, { force: true });
               // Keep the seen list so archives already in Downloads stay cleared.
               write("imports", { seen: read<Imports>("imports", { seen: {} }).seen });

@@ -789,6 +789,95 @@ export function editedNights(raw: Night[], edits: WakeEdits) {
     };
   });
 }
+/**
+ * The goal, time edits and approvals, shared by the phone, the Mac and the website.
+ * `changed` holds when each setting last changed, keyed "goal", "edit:<recording start>"
+ * or "approval:<wake day>". A stamp without a value is a removed edit. Settings saved before
+ * syncing existed have no stamp, so any stamped change beats them.
+ */
+export type Settings = {
+  goal?: number;
+  edits: WakeEdits;
+  approvals: Approvals;
+  changed: Record<string, number>;
+};
+export const noSettings: Settings = { edits: {}, approvals: {}, changed: {} };
+function entries(s: Settings) {
+  const all = new Map<string, unknown>();
+  if (s.goal !== undefined) all.set("goal", s.goal);
+  for (const [k, v] of Object.entries(s.edits)) all.set("edit:" + k, v);
+  for (const [k, v] of Object.entries(s.approvals)) all.set("approval:" + k, v);
+  return all;
+}
+/** Keep the later change to each setting. Ties keep `base`. */
+export function mergeSettings(base: Settings, incoming: Settings): Settings {
+  const a = entries(base),
+    b = entries(incoming);
+  const out: Settings = { edits: {}, approvals: {}, changed: {} };
+  const keys = new Set([
+    ...a.keys(),
+    ...b.keys(),
+    ...Object.keys(base.changed),
+    ...Object.keys(incoming.changed),
+  ]);
+  for (const key of keys) {
+    // -1: never set here. 0: set before syncing existed.
+    const time = (s: Settings, all: Map<string, unknown>) =>
+      s.changed[key] ?? (all.has(key) ? 0 : -1);
+    const [from, all] = time(incoming, b) > time(base, a) ? [incoming, b] : [base, a];
+    if (from.changed[key] !== undefined) out.changed[key] = from.changed[key];
+    const value = all.get(key);
+    if (value === undefined) continue;
+    const [kind, id] = key.split(":");
+    if (kind === "goal") out.goal = value as number;
+    else if (kind === "edit") out.edits[+id] = value as WakeEdits[number];
+    else out.approvals[+id] = value as Approvals[number];
+  }
+  return out;
+}
+const whole = (v: unknown): v is number => Number.isSafeInteger(v);
+/** Keep only well-formed settings, so a bad copy from another device can't break this one. */
+export function cleanSettings(data: unknown): Settings {
+  const v = (data ?? {}) as Partial<Record<keyof Settings, unknown>>;
+  const record = (x: unknown) =>
+    x && typeof x === "object" && !Array.isArray(x) ? Object.entries(x) : [];
+  const out: Settings = { edits: {}, approvals: {}, changed: {} };
+  if (whole(v.goal) && v.goal >= 240 && v.goal <= 720) out.goal = v.goal;
+  for (const [k, e] of record(v.edits)) {
+    const range = e as SleepRange;
+    if (whole(+k) && (whole(e) || (whole(range?.start) && whole(range?.end))))
+      out.edits[+k] = whole(e) ? e : { start: range.start, end: range.end };
+  }
+  for (const [k, c] of record(v.approvals)) {
+    const choice = c as Approvals[number];
+    if (whole(+k) && whole(choice?.start) && whole(choice?.fingerprint))
+      out.approvals[+k] = { start: choice.start, fingerprint: choice.fingerprint };
+  }
+  for (const [k, t] of record(v.changed))
+    if (/^(goal|(edit|approval):\d+)$/.test(k) && whole(t) && t > 0) out.changed[k] = t;
+  return out;
+}
+// A change made within the same millisecond as the last one still counts as newer.
+function stamp(s: Settings, key: string, next: Partial<Settings>, now: number): Settings {
+  return {
+    ...s,
+    ...next,
+    changed: { ...s.changed, [key]: Math.max(now, (s.changed[key] ?? 0) + 1) },
+  };
+}
+export function changeGoal(s: Settings, goal: number, now = Date.now()) {
+  return stamp(s, "goal", { goal }, now);
+}
+export function changeEdit(s: Settings, start: number, range?: SleepRange, now = Date.now()) {
+  const edits = { ...s.edits };
+  if (range === undefined) delete edits[start];
+  else edits[start] = range;
+  return stamp(s, "edit:" + start, { edits }, now);
+}
+export function changeApproval(s: Settings, recording: Night, now = Date.now()) {
+  const approvals = approveRecording(s.approvals, recording);
+  return stamp(s, "approval:" + calendar(recording), { approvals }, now);
+}
 export type WakeEditor = {
   original: Night;
   change: (start: number, range?: SleepRange) => void;

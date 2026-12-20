@@ -28,6 +28,12 @@ import {
   tag,
   line,
   bridge,
+  mergeSettings,
+  cleanSettings,
+  changeApproval,
+  changeEdit,
+  changeGoal,
+  noSettings,
 } from "../mobile/src/sleep";
 import { download } from "../web/bridge";
 import { readArchive } from "../web/archive";
@@ -579,4 +585,75 @@ test("start and end handles preserve each other across midnight and keep sleep",
   expect(both.start).toBe(moved.start);
   expect(editorState(n, n, both).valid).toBe(true);
   expect(editorState(n, n, both).preview.total).toBe(1);
+});
+test("settings keep the later change to each one and carry removals", () => {
+  const legacy = cleanSettings({ goal: 495, edits: { 100: 160 }, approvals: {} });
+  // Settings saved before syncing beat a device that never set them...
+  expect(mergeSettings(noSettings, legacy)).toEqual(legacy);
+  // ...but a tie keeps the base copy, so the Mac's copy wins over another unstamped one.
+  expect(mergeSettings(legacy, cleanSettings({ goal: 450 })).goal).toBe(495);
+  const later = changeGoal(legacy, 420, 2000);
+  expect(mergeSettings(later, legacy).goal).toBe(420);
+  expect(mergeSettings(legacy, later).goal).toBe(420);
+  // Removing an edit is a stamped change, so it beats the older edit wherever it is merged.
+  const removed = changeEdit(legacy, 100, undefined, 3000);
+  expect(removed.edits).toEqual({});
+  expect(mergeSettings(legacy, removed).edits).toEqual({});
+  expect(mergeSettings(removed, legacy)).toEqual(removed);
+  // A newer edit after the removal comes back.
+  const again = changeEdit(removed, 100, { start: 40, end: 160 }, 4000);
+  expect(mergeSettings(removed, again).edits).toEqual({ 100: { start: 40, end: 160 } });
+  // Two changes in the same millisecond still order.
+  const twice = changeGoal(changeGoal(noSettings, 450, 5000), 465, 5000);
+  expect(mergeSettings(changeGoal(noSettings, 480, 5000), twice).goal).toBe(465);
+});
+test("settings from another device are cleaned before they are used", () => {
+  expect(
+    cleanSettings({
+      goal: 10,
+      edits: { 5: 9, x: 3, 6: { start: 1 }, 7: { start: 1, end: 2, extra: true } },
+      approvals: { 8: { start: 1, fingerprint: -4 }, 9: { start: "1", fingerprint: 2 } },
+      changed: { goal: 7, "edit:5": -1, "approval:8": 3, other: 4 },
+    }),
+  ).toEqual({
+    edits: { 5: 9, 7: { start: 1, end: 2 } },
+    approvals: { 8: { start: 1, fingerprint: -4 } },
+    changed: { goal: 7, "approval:8": 3 },
+  });
+  expect(cleanSettings(null)).toEqual(noSettings);
+  expect(cleanSettings([1])).toEqual(noSettings);
+});
+test("phone, Mac and website end with the same settings and score", () => {
+  const prior = night(start - day + 3600, 420);
+  const mat = night(start, 480);
+  const ring = { start: start - 600, minutes: night(0, 470).minutes, sources: ["RingConn"] };
+  const ns = merge([prior, mat, ring]);
+  // The phone approved the ring and trimmed the prior night before syncing existed.
+  let phone = cleanSettings({
+    goal: 480,
+    edits: { [prior.start]: { start: prior.start, end: prior.start + 300 * 60 } },
+    approvals: changeApproval(noSettings, ring).approvals,
+  });
+  let web = cleanSettings({ goal: 450 });
+  let mac = noSettings;
+  // Each sync sends the device's copy, then merges the Mac's reply under local changes.
+  const sync = (local: typeof mac) => {
+    mac = mergeSettings(mac, local);
+    return mergeSettings(mac, local);
+  };
+  phone = sync(phone);
+  web = sync(web);
+  phone = sync(phone);
+  expect(web).toEqual(phone);
+  expect(web.goal).toBe(480);
+  // A later change on the website reaches the phone, including a removed edit.
+  web = sync(changeEdit(changeGoal(web, 510), prior.start));
+  phone = sync(phone);
+  expect(phone).toEqual(web);
+  expect(phone.goal).toBe(510);
+  expect(phone.edits).toEqual({});
+  const score = (s: typeof mac) =>
+    report(editedNights(approvedNights(ns, s.approvals), s.edits), s.goal).score;
+  expect(score(phone)).toBe(score(web));
+  expect(approvedNights(ns, phone.approvals)[0].sources).toEqual(["RingConn"]);
 });

@@ -1,12 +1,13 @@
 import * as BackgroundTask from "expo-background-task";
 import * as Notifications from "expo-notifications";
 import * as TaskManager from "expo-task-manager";
-import { macRequest, store } from "./mac";
+import { exchange, savedSync, store } from "./mac";
 import {
   duration,
   approvedNights,
   editedNights,
   merge,
+  mergeSettings,
   parse,
   report,
   wake,
@@ -40,15 +41,25 @@ export async function checkForNewNight() {
   // Unpaired phones and demo data have nothing to pull.
   if (saved.synced == null || !saved.nights.length) return;
   const before = parse(saved.nights);
-  const { nights: data } = await macRequest("pad-nights");
+  const out = savedSync(saved);
+  const { nights: data, settings: shared } = await exchange("pad-nights", out);
   // A foreground edit or sync during the request takes precedence.
   if (!store.exists || store.textSync() !== snapshot) return;
   const nights = merge([...before, ...parse(data)]);
-  store.write(JSON.stringify({ ...saved, nights, synced: Date.now() }));
+  const settings = shared ? mergeSettings(shared, out.settings) : out.settings;
+  store.write(
+    JSON.stringify({
+      nights,
+      settings,
+      pending: shared ? [] : out.nights,
+      synced: Date.now(),
+      health: saved.health ?? null,
+    }),
+  );
   if (newest(nights) <= newest(before)) return;
   const { s, score } = report(
-    editedNights(approvedNights(nights, saved.approvals ?? {}), saved.edits ?? {}),
-    saved.goal,
+    editedNights(approvedNights(nights, settings.approvals), settings.edits),
+    settings.goal,
   );
   await Notifications.scheduleNotificationAsync({
     content: {

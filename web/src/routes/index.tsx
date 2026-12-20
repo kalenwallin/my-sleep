@@ -56,12 +56,16 @@ import {
   recordingOptions,
   type Night,
   type WakeEditor,
-  type Approvals,
-  approveRecording,
   approvedNights,
   approvedIndex,
-  type WakeEdits,
   editedNights,
+  type Settings,
+  noSettings,
+  cleanSettings,
+  mergeSettings,
+  changeApproval,
+  changeEdit,
+  changeGoal,
   draftFor,
   editorState,
   enterTime,
@@ -85,6 +89,17 @@ type Status = {
   last?: { file: string; nights: number; at: number };
   problem?: string;
 };
+/** Goal, edits and approvals saved in this browser, including those saved before syncing. */
+function storedSettings() {
+  const saved = (key: string) => JSON.parse(localStorage.getItem(key) ?? "null");
+  return cleanSettings(
+    saved("settings") ?? {
+      goal: saved("goal") ?? undefined,
+      edits: saved("wakeEdits"),
+      approvals: saved("approvals"),
+    },
+  );
+}
 async function api(path: string, body: Blob | object = {}) {
   const raw = body instanceof Blob;
   const res = await fetch("/withings/" + path, {
@@ -765,20 +780,39 @@ function Trends({ ns, goal }: { ns: Night[]; goal: number }) {
 }
 function App() {
   const [raw, set] = useState(samples),
-    [approvals, setApprovals] = useState<Approvals>({}),
-    [edits, setEdits] = useState<WakeEdits>({}),
+    [settings, setSettings] = useState<Settings>(noSettings),
     [idx, select] = useState(0),
     [trend, tab] = useState(false),
     [busy, working] = useState(false),
     [mac, update] = useState<Status>({ connected: false, paired: false, nights: 0 }),
     [error, warn] = useState(""),
     [code, pair] = useState(""),
-    [goal, target] = useState(480),
     [copied, copy] = useState(false),
     [pad, setPad] = useState<PadStatus>({ status: "idle", stage: "" });
   const modal = useRef<HTMLDialogElement>(null),
     padModal = useRef<HTMLDialogElement>(null),
-    seen = useRef(0);
+    seen = useRef(0),
+    // What this browser saved. Unlike `settings`, it never holds changes to sample data.
+    saved = useRef<Settings>(noSettings);
+  const { approvals, edits } = settings,
+    goal = settings.goal ?? 480;
+  function keep(next: Settings) {
+    saved.current = next;
+    localStorage.setItem("settings", JSON.stringify(next));
+    for (const key of ["goal", "wakeEdits", "approvals"]) localStorage.removeItem(key);
+    setSettings(next);
+  }
+  /** Swap settings with the Mac, where the phone's changes meet this browser's. */
+  async function share() {
+    const remote = cleanSettings(await api("settings", saved.current));
+    // A change made during the request is newer than the Mac's copy.
+    keep(mergeSettings(remote, saved.current));
+  }
+  function adjust(next: Settings) {
+    if (raw === samples) return setSettings(next);
+    keep(next);
+    void share().catch(() => {});
+  }
   const connected = mac.connected,
     linked = connected || mac.nights > 0;
   async function run(fn: () => Promise<void>) {
@@ -809,10 +843,12 @@ function App() {
     seen.current = status.last?.at ?? 0;
     update(status);
     if (nights.length) await load(nights);
+    await share();
   }
   async function upload(f: File) {
-    if (!/\.zip$/i.test(f.name)) return load(JSON.parse(await f.text()));
-    await load(await api("import?" + new URLSearchParams({ name: f.name }), f));
+    // JSON files go through the Mac too, so the phone gets their nights.
+    const route = /\.zip$/i.test(f.name) ? "import?" : "merge?";
+    await load(await api(route + new URLSearchParams({ name: f.name }), f));
     update(await api("status"));
   }
   useEffect(() => {
@@ -861,9 +897,8 @@ function App() {
   }
   useEffect(() => {
     void run(async () => {
-      setApprovals(JSON.parse(localStorage.getItem("approvals") ?? "{}"));
-      setEdits(JSON.parse(localStorage.getItem("wakeEdits") ?? "{}"));
-      target(Number(localStorage.getItem("goal")) || 480);
+      saved.current = storedSettings();
+      setSettings(saved.current);
       const nights = await records.toArray();
       if (nights.length) set(merge(nights));
       if (location.search) history.replaceState(null, "", "/");
@@ -880,6 +915,8 @@ function App() {
       if (document.visibilityState !== "visible") return;
       const status: Status | null = await api("status").catch(() => null);
       if (status && (status.last?.at ?? 0) !== seen.current) void run(() => refresh("nights"));
+      // Settings changed on the phone don't count as an import, so check them each time.
+      else void share().catch(() => {});
     };
     document.addEventListener("visibilitychange", check);
     return () => document.removeEventListener("visibilitychange", check);
@@ -888,11 +925,7 @@ function App() {
   const ordered = approvedNights(raw, approvals);
   const ns = editedNights(ordered, edits);
   function change(start: number, range?: SleepRange) {
-    const next = { ...edits };
-    if (range === undefined) delete next[start];
-    else next[start] = range;
-    if (!sample) localStorage.setItem("wakeEdits", JSON.stringify(next));
-    setEdits(next);
+    adjust(changeEdit(settings, start, range));
   }
   return (
     <>
@@ -947,11 +980,7 @@ function App() {
             change={change}
             key={JSON.stringify([raw[idx].start, approvedIndex(raw[idx], approvals)])}
             approved={approvedIndex(raw[idx], approvals) >= 0}
-            approve={(recording) => {
-              const next = approveRecording(approvals, recording);
-              if (!sample) localStorage.setItem("approvals", JSON.stringify(next));
-              setApprovals(next);
-            }}
+            approve={(recording) => adjust(changeApproval(settings, recording))}
             ns={ns.slice(idx)}
             goal={goal}
           />
@@ -979,10 +1008,7 @@ function App() {
           <select
             id="goal"
             value={goal}
-            onChange={(e) => {
-              target(+e.target.value);
-              localStorage.setItem("goal", e.target.value);
-            }}
+            onChange={(e) => adjust(changeGoal(settings, +e.target.value))}
           >
             {Array.from({ length: 33 }, (_, j) => (
               <option key={j} value={240 + j * 15}>
@@ -1213,10 +1239,13 @@ function App() {
                     await api("disconnect");
                     await records.clear();
                     update({ connected: false, paired: false, nights: 0 });
-                    localStorage.removeItem("wakeEdits");
-                    setEdits({});
-                    localStorage.removeItem("approvals");
-                    setApprovals({});
+                    // The Mac cleared its copy too. Keep only the goal.
+                    const { goal: kept, changed } = saved.current;
+                    keep({
+                      ...noSettings,
+                      goal: kept,
+                      changed: changed.goal ? { goal: changed.goal } : {},
+                    });
                     set(samples);
                     select(0);
                     pair("");
