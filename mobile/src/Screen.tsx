@@ -71,6 +71,8 @@ import {
   stages,
   order,
   duration,
+  asleepColor,
+  heartColor,
   line,
   bridge,
   reading,
@@ -922,7 +924,7 @@ function NightReport({
           )}
           <View style={{ gap: 5 }}>
             <T color={muted}>{isNap ? "Nap · Time asleep" : "Time asleep"}</T>
-            <T size={30} bold>
+            <T size={30} bold color={isNap ? undefined : asleepColor(s.total)}>
               {duration(s.total)}
             </T>
             <T size={12}>
@@ -983,7 +985,7 @@ function NightReport({
         </Row>
         <Graph
           data={a.map((m) => m.hr!)}
-          color="#ff839f"
+          color={heartColor}
           inspection={{ night: n, format: (m) => sample(m.hr, "bpm") }}
         />
         <Row>

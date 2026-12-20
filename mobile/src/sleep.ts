@@ -35,6 +35,12 @@ export function duration(n: number) {
   const m = Math.round(Math.abs(n));
   return (n < 0 ? "−" : "") + (m >= 60 ? Math.floor(m / 60) + "h " : "") + (m % 60) + "m";
 }
+export const heartColor = "#ff839f";
+/** Color for a night's time asleep: heart-rate red under 5h, Awake under 7h or from 10h, else the default. */
+export function asleepColor(minutes: number) {
+  const h = Math.round(minutes) / 60;
+  return h < 5 ? heartColor : h < 7 || h >= 10 ? colors[0] : undefined;
+}
 export function clock(t: number) {
   return new Date(t * 1000).toLocaleTimeString("en-US", {
     hour: "numeric",
@@ -420,7 +426,7 @@ export function trends(ns: Night[], days: number, goal = 480) {
       value: reading(mean(rows.map((r) => r.hr)), "bpm"),
       data: rows.map((r) => r.hr),
       note: "Estimated by mean sleeping pulse",
-      color: "#ff839f",
+      color: heartColor,
     },
     ...[2, 1, 3].map((stage) => {
       const data = rows.map((r) => r.counts[stage]);

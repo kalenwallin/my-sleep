@@ -38,6 +38,8 @@ import {
   formula,
   date,
   duration,
+  asleepColor,
+  heartColor,
   clock,
   wake,
   reading,
@@ -487,7 +489,7 @@ function Report({
           )}
           <div>
             <small>Time asleep</small>
-            <h2>{duration(s.total)}</h2>
+            <h2 style={isNap ? undefined : { color: asleepColor(s.total) }}>{duration(s.total)}</h2>
             <small>
               {clock(n.start)} – {clock(wake(n))}
             </small>
@@ -569,7 +571,7 @@ function Report({
       </article>
       <article className="half">
         <h3>
-          <HeartPulse color="#ff89a9" />
+          <HeartPulse color={heartColor} />
           Heart rate
           <b>
             {reading(s.hr, "bpm")} <small>avg asleep</small>
@@ -577,7 +579,7 @@ function Report({
         </h3>
         <Chart
           data={a.map((v) => v.hr!)}
-          color="#ff89a9"
+          color={heartColor}
           labels={times}
           format={(v) => reading(v, "bpm")}
         />
