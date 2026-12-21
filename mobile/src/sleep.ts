@@ -331,6 +331,8 @@ export function stats(n: Night) {
     rr,
     counts,
     snore,
+    /** Mean movement score (0–255) per sleeping minute. */
+    movement: mean(asleep.map((m) => m.mvt_score!)),
     deep: counts[2],
     rem: counts[3],
     weekend: [0, 6].includes(new Date(wake(n) * 1000).getDay()),
@@ -376,6 +378,10 @@ export const formula =
 const habits = "https://www.nhlbi.nih.gov/health/sleep-deprivation/healthy-sleep-habits";
 const quality =
   "https://www.thensf.org/wp-content/uploads/2025/03/ANSI-CTA-NSF-2110-FINAL.pdf#page=12";
+const breathing = {
+  text: "Typical during sleep · 12–20 breaths/min",
+  url: "https://www.sleepfoundation.org/sleep-apnea/sleep-respiratory-rate",
+};
 export const sleepGuide = {
   text: "Recommended for adults · 7–9 hours a night",
   url: "https://www.nhlbi.nih.gov/health/sleep/how-much-sleep",
@@ -414,15 +420,6 @@ export function trends(ns: Night[], days: number, goal = 480) {
       color: colors[3],
     },
     {
-      name: "Sleep efficiency",
-      guide: { text: "Good sleep quality · 85% or more of time in bed asleep", url: quality },
-      unit: "Percent",
-      value: Math.round(mean(rows.map((r) => r.efficiency))) + "%",
-      data: rows.map((r) => r.efficiency),
-      note: "Asleep / time in bed",
-      color: colors[1],
-    },
-    {
       name: "Resting heart rate",
       guide: {
         text: "Typical during sleep · 50–75 bpm",
@@ -452,16 +449,67 @@ export function trends(ns: Night[], days: number, goal = 480) {
       };
     }),
     {
+      name: "Sleep efficiency",
+      guide: { text: "Good sleep quality · 85% or more of time in bed asleep", url: quality },
+      unit: "Percent",
+      value: Math.round(mean(rows.map((r) => r.efficiency))) + "%",
+      data: rows.map((r) => r.efficiency),
+      note: "Asleep / time in bed",
+      color: colors[1],
+    },
+    {
       name: "Respiratory rate",
-      guide: {
-        text: "Typical during sleep · 12–20 breaths/min",
-        url: "https://www.sleepfoundation.org/sleep-apnea/sleep-respiratory-rate",
-      },
+      guide: breathing,
       unit: "Breaths per minute",
       value: breaths(mean(rows.map((r) => r.rr))),
       data: rows.map((r) => r.rr),
       note: "Mean sleeping rate · nights with readings",
       color: "#47decd",
+    },
+    {
+      name: "Chest movement rate",
+      guide: breathing,
+      unit: "Breaths per minute",
+      value: breaths(mean(rows.map((r) => r.chest))),
+      data: rows.map((r) => r.chest),
+      note: "Mean sleeping rate · nights with readings",
+      color: "#47decd",
+    },
+    {
+      name: "HRV (SDNN)",
+      guide: {
+        text: "Personal measure · Aging, stress and too little sleep lower it. Compare with your own nights.",
+        url: "https://my.clevelandclinic.org/health/symptoms/21773-heart-rate-variability-hrv",
+      },
+      unit: "Milliseconds",
+      value: trendReading("Milliseconds", mean(rows.map((r) => r.sdnn))),
+      data: rows.map((r) => r.sdnn),
+      note: "Mean sleeping HRV · nights with readings",
+      color: "#b694ff",
+    },
+    {
+      name: "Snoring",
+      guide: {
+        text: "Light, occasional snoring is usually harmless. Frequent snoring can signal a breathing disorder.",
+        url: "https://www.sleepfoundation.org/snoring",
+      },
+      unit: "Minutes",
+      value: duration(mean(rows.map((r) => r.snore))),
+      data: rows.map((r) => r.snore),
+      note: "Average per night · nights with readings",
+      color: colors[0],
+    },
+    {
+      name: "Movement",
+      guide: {
+        text: "Moving in your sleep is normal · Adults average about 1.6 position shifts an hour in bed",
+        url: "https://pmc.ncbi.nlm.nih.gov/articles/PMC5677378/",
+      },
+      unit: "Movement score",
+      value: trendReading("Movement score", mean(rows.map((r) => r.movement))),
+      data: rows.map((r) => r.movement),
+      note: "Mean score per sleeping minute (0–255) · nights with readings",
+      color: "#89aaff",
     },
     {
       name: "Awakenings",
@@ -502,7 +550,8 @@ export function trends(ns: Night[], days: number, goal = 480) {
       rows.filter((v) => v.weekend),
     ),
   ];
-  return { metrics, groups, recent };
+  // A source without a sensor, such as a ring without HRV, leaves no line to draw.
+  return { metrics: metrics.filter((m) => m.data.some(Number.isFinite)), groups, recent };
 }
 /** Match the evenly spaced samples in line(), including drags past either edge. */
 export function chartIndex(x: number, width: number, length: number) {
@@ -524,6 +573,10 @@ export function trendReading(unit: string, v: number) {
       return reading(v, "bpm");
     case "Breaths per minute":
       return breaths(v);
+    case "Milliseconds":
+      return reading(v, "ms");
+    case "Movement score":
+      return v.toFixed(1);
     case "Awakenings":
       return String(v);
     default:

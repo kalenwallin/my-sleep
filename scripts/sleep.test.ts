@@ -676,3 +676,42 @@ test("Withings Android preserves chest rate, prefers direct RR and excludes awak
   expect(stats(n).sdnn).toBe(48);
   expect(stats(n).snore).toBe(1);
 });
+test("mat vitals trend below respiratory rate and hide without readings", () => {
+  const latest = {
+    start,
+    minutes: [
+      { stage: 1, rr: 15, chest: 13, sdnn: 50, snoring: 30, mvt_score: 4 },
+      { stage: 2, rr: 16, chest: 14, sdnn: 70, snoring: 30, mvt_score: 0 },
+      { stage: 0, rr: 22, chest: 20, sdnn: 90, snoring: 0, mvt_score: 200 },
+      { stage: 3, rr: 14, chest: 12, sdnn: 60, snoring: 0, mvt_score: 2 },
+    ],
+  };
+  const { metrics } = trends([latest, night(start - day)], 7);
+  const names = metrics.map((m) => m.name);
+  expect(names.slice(names.indexOf("REM sleep"))).toEqual([
+    "REM sleep",
+    "Sleep efficiency",
+    "Respiratory rate",
+    "Chest movement rate",
+    "HRV (SDNN)",
+    "Snoring",
+    "Movement",
+    "Awakenings",
+    "Naps",
+  ]);
+  const metric = (name: string) => metrics.find((m) => m.name === name)!;
+  expect(metric("Chest movement rate").value).toBe("13.0 br/min");
+  expect(metric("HRV (SDNN)").value).toBe("60 ms");
+  expect(metric("Snoring").value).toBe("1m");
+  // Awake movement stays out of the sleeping average, and nights without readings break the line.
+  expect(metric("Movement").value).toBe("2.0");
+  expect(metric("Movement").data[0]).toBeNaN();
+  for (const m of metrics) {
+    expect(m.guide.url).toStartWith("https://");
+    expect(trendReading(m.unit, m.data[1])).not.toContain("NaN");
+  }
+  const bare = trends([night(start)], 7).metrics.map((m) => m.name);
+  for (const name of ["Chest movement rate", "HRV (SDNN)", "Snoring", "Movement"])
+    expect(bare).not.toContain(name);
+  expect(bare).toContain("Sleep efficiency");
+});
