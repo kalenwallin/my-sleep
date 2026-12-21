@@ -11,6 +11,7 @@ import {
 } from "react";
 import {
   AppState,
+  Switch,
   Linking,
   Image,
   Modal,
@@ -29,6 +30,7 @@ import * as Picker from "expo-document-picker";
 import * as SecureStore from "expo-secure-store";
 import Svg, { Path, Rect, Circle, Line } from "react-native-svg";
 import { exchange, host, macRequest, savedSync, store } from "./mac";
+import { directSync, incoming } from "./inbox";
 import { enableNotifications } from "./notify";
 import { connectHealth, openHealthSettings, readHealth } from "./health";
 import {
@@ -93,6 +95,8 @@ type Synced = number | null;
 type Data = {
   nights: Night[];
   settings: Settings;
+  autoMac: boolean;
+  direct: Synced;
   synced: Synced;
   /** When nights were last read from Health Connect, or null before it is connected. */
   health: Synced;
@@ -102,6 +106,8 @@ type Data = {
 const empty: Data = {
   nights: initial,
   settings: noSettings,
+  autoMac: true,
+  direct: null,
   synced: null,
   health: null,
   pending: [],
@@ -112,6 +118,9 @@ const State = createContext({
   edits: {} as WakeEdits,
   approvals: {} as Approvals,
   goal: 480,
+  autoMac: true,
+  toggleMac: (_on: boolean) => {},
+  direct: null as Synced,
   synced: null as Synced,
   health: null as Synced,
   /** Why the last automatic Mac sync failed, or "" after a successful one. */
@@ -157,6 +166,8 @@ export function Provider({ children }: { children: ReactNode }) {
         latest.current = {
           nights: v.nights.length ? parse(v.nights) : initial,
           settings,
+          autoMac: v.autoMac ?? true,
+          direct: v.direct ?? null,
           synced: v.synced ?? (paired ? 0 : null),
           health: v.health ?? null,
           pending,
@@ -179,10 +190,11 @@ export function Provider({ children }: { children: ReactNode }) {
     save({ nights: merge([...real(nights), ...parsed]), pending: merge([...pending, ...parsed]) });
   }
   async function syncMac(path: MacPath, code = "", auto = false) {
+    if (auto && !latest.current.autoMac) return;
     const out = { nights: latest.current.pending, settings: latest.current.settings };
     const { nights: found, settings: shared } = await exchange(path, out, code);
     // Clearing phone data during an automatic sync unpairs the phone, so drop the result.
-    if (auto && latest.current.synced === null) return;
+    if (auto && (!latest.current.autoMac || latest.current.synced === null)) return;
     const { nights, pending, settings } = latest.current;
     save({
       nights:
@@ -263,15 +275,34 @@ export function Provider({ children }: { children: ReactNode }) {
   });
   useEffect(() => {
     if (!ready) return;
-    const both = () => void pullHealth().finally(() => void pull());
+    const ingest = () => {
+      if (AppState.currentState !== "active") return;
+      try {
+        const files = incoming();
+        if (!files.length) return;
+        const { nights, pending } = latest.current;
+        save(directSync(real(nights), pending, files));
+        for (const f of files) if (f.exists) f.delete();
+      } catch {
+        setProblem("Could not import the Withings transfer. It will be retried.");
+      }
+    };
+    const timer = setInterval(ingest, 15000);
+    const both = () => {
+      ingest();
+      void pullHealth().finally(() => void pull());
+    };
     both();
     const subscription = AppState.addEventListener("change", (s) => {
       if (s === "active") both();
     });
-    return () => subscription.remove();
+    return () => {
+      clearInterval(timer);
+      subscription.remove();
+    };
   }, [ready]);
   // Paired phones check the Mac in the background and announce each new night.
-  const paired = ready && data.synced !== null;
+  const paired = ready && (data.synced !== null || data.direct !== null);
   useEffect(() => {
     if (paired) void enableNotifications().catch(() => {});
   }, [paired]);
@@ -284,6 +315,12 @@ export function Provider({ children }: { children: ReactNode }) {
         edits: settings.edits,
         approvals: settings.approvals,
         goal: settings.goal ?? 480,
+        autoMac: data.autoMac,
+        toggleMac(on) {
+          save({ autoMac: on });
+          setProblem("");
+        },
+        direct: data.direct,
         synced: data.synced,
         health: data.health,
         problem,
@@ -298,6 +335,7 @@ export function Provider({ children }: { children: ReactNode }) {
           adjust(changeGoal(latest.current.settings, goal));
         },
         clear() {
+          for (const f of incoming()) f.delete();
           const { goal, changed } = latest.current.settings;
           save({
             ...empty,
@@ -996,7 +1034,9 @@ function NightReport({
       <Card>
         <Row>
           <T bold size={17}>
-            Respiratory rate
+            {a.some((m) => m.chest != null) && !a.some((m) => m.rr != null)
+              ? "Chest movement rate"
+              : "Respiratory rate"}
           </T>
           <T color={colors[3]}>{breaths(s.rr)} avg asleep</T>
         </Row>
@@ -1010,6 +1050,44 @@ function NightReport({
           <T color={muted}>{clock(wake(n))}</T>
         </Row>
       </Card>
+      {s.separateChest && (
+        <Card>
+          <Row>
+            <T bold size={15}>
+              Chest movement rate
+            </T>
+            <T color={colors[3]}>{breaths(s.chest)}</T>
+          </Row>
+          <Graph
+            data={a.map((m) => m.chest!)}
+            color="#47decd"
+            inspection={{ night: n, format: (m) => breaths(m.chest ?? NaN) }}
+          />
+          <Row>
+            <T color={muted}>{clock(n.start)}</T>
+            <T color={muted}>{clock(wake(n))}</T>
+          </Row>
+        </Card>
+      )}
+      {a.some((m) => m.sdnn != null) && (
+        <Card>
+          <Row>
+            <T bold size={17}>
+              HRV (SDNN)
+            </T>
+            <T color={blue}>{reading(s.sdnn, "ms")} avg asleep</T>
+          </Row>
+          <Graph
+            data={a.map((m) => m.sdnn!)}
+            color="#b694ff"
+            inspection={{ night: n, format: (m) => sample(m.sdnn, "ms") }}
+          />
+          <Row>
+            <T color={muted}>{clock(n.start)}</T>
+            <T color={muted}>{clock(wake(n))}</T>
+          </Row>
+        </Card>
+      )}
       <Card>
         <T bold size={17}>
           Sleep interruptions
@@ -1275,6 +1353,9 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
     approvals,
     edits,
     goal,
+    autoMac,
+    toggleMac,
+    direct,
     synced,
     health,
     problem,
@@ -1415,6 +1496,14 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
       >
         {settings && (
           <Card>
+            {direct !== null && (
+              <>
+                <T size={18} bold>
+                  Withings on this phone
+                </T>
+                <T color={blue}>Direct sync · {new Date(direct).toLocaleString()}</T>
+              </>
+            )}
             <T size={18} bold>
               Withings on your Mac
             </T>
@@ -1422,6 +1511,16 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
               <T color={blue}>
                 Synced with Mac{synced ? ` · ${new Date(synced).toLocaleString()}` : ""}
               </T>
+            )}
+            {synced !== null && (
+              <Row>
+                <T>Automatic Mac sync</T>
+                <Switch
+                  accessibilityLabel="Automatic Mac sync"
+                  value={autoMac}
+                  onValueChange={toggleMac}
+                />
+              </Row>
             )}
             {!!problem && synced !== null && <T color={muted}>Automatic sync failed: {problem}</T>}
             {(synced === null || failed) && (

@@ -100,6 +100,7 @@ export function archive(file: (name: string) => string | undefined): Night[] {
   if (!stage.size) throw new Unreadable("This archive has no Withings mat sleep recordings.");
   // Archives leave respiratory-rate.csv empty and report breathing as chest movement rate.
   const rr = series(file("raw_bed_respiratory-rate.csv"));
+  const chest = series(file("raw_bed_Chest Movement Rate.csv"));
   // Minutes with an HRV quality of 0 repeat stale or saturated SDNN values (up to 255).
   const quality = series(file("raw_bed_HRV Quality score.csv"));
   const sdnn = [...series(file("raw_bed_HR SD NN.csv"))].filter(
@@ -107,7 +108,8 @@ export function archive(file: (name: string) => string | undefined): Night[] {
   );
   const readings = {
     hr: series(file("raw_bed_hr.csv")),
-    rr: rr.size ? rr : series(file("raw_bed_Chest Movement Rate.csv")),
+    rr: rr.size ? rr : chest,
+    chest,
     // Snoring is a 0/1 flag per chunk. Sleep v2 Get reports seconds per minute.
     snoring: series(file("raw_bed_snoring.csv"), true),
     mvt_score: series(file("raw_bed_Movement score.csv")),

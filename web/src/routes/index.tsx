@@ -87,6 +87,8 @@ const callback = "http://localhost:3014/withings/callback";
 type Status = {
   connected: boolean;
   paired: boolean;
+  matPaired?: boolean;
+  matLast?: number;
   nights: number;
   last?: { file: string; nights: number; at: number };
   problem?: string;
@@ -586,13 +588,43 @@ function Report({
       </article>
       <article className="half">
         <h3>
-          <Wind color="#47decd" /> Respiratory rate
+          <Wind color="#47decd" />{" "}
+          {a.some((m) => m.chest != null) && !a.some((m) => m.rr != null)
+            ? "Chest movement rate"
+            : "Respiratory rate"}
           <b>
             {breaths(s.rr)} <small>avg asleep</small>
           </b>
         </h3>
         <Chart data={a.map(respiratoryRate)} color="#47decd" labels={times} format={breaths} />
       </article>
+      {s.separateChest && (
+        <article className="half">
+          <h3>
+            <Wind color="#47decd" /> Chest movement rate
+            <b>
+              {breaths(s.chest)} <small>avg asleep</small>
+            </b>
+          </h3>
+          <Chart data={a.map((m) => m.chest!)} color="#47decd" labels={times} format={breaths} />
+        </article>
+      )}
+      {a.some((m) => m.sdnn != null) && (
+        <article className="half">
+          <h3>
+            <HeartPulse color="#b694ff" /> HRV (SDNN)
+            <b>
+              {reading(s.sdnn, "ms")} <small>avg asleep</small>
+            </b>
+          </h3>
+          <Chart
+            data={a.map((m) => m.sdnn!)}
+            color="#b694ff"
+            labels={times}
+            format={(v) => reading(v, "ms")}
+          />
+        </article>
+      )}
       <article className="half">
         <h3>
           <AlarmClock /> Sleep interruptions
@@ -789,6 +821,7 @@ function App() {
     [mac, update] = useState<Status>({ connected: false, paired: false, nights: 0 }),
     [error, warn] = useState(""),
     [code, pair] = useState(""),
+    [matCode, setMatCode] = useState(""),
     [copied, copy] = useState(false),
     [pad, setPad] = useState<PadStatus>({ status: "idle", stage: "" });
   const modal = useRef<HTMLDialogElement>(null),
@@ -853,6 +886,26 @@ function App() {
     await load(await api(route + new URLSearchParams({ name: f.name }), f));
     update(await api("status"));
   }
+  useEffect(() => {
+    if (!matCode) return;
+    const expires = Date.now() + 300000;
+    let active = true;
+    const timer = setInterval(async () => {
+      if (Date.now() >= expires) return setMatCode("");
+      if (!modal.current?.open) return;
+      const status: Status | null = await api("status").catch(() => null);
+      if (!active || !status) return;
+      update(status);
+      if (status.matLast && status.matLast !== mac.matLast) {
+        setMatCode("");
+        void run(() => refresh("nights"));
+      }
+    }, 3000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [matCode]);
   useEffect(() => {
     if (pad.status !== "running" || !pad.startedAt) return;
     let active = true;
@@ -958,7 +1011,14 @@ function App() {
                 <RefreshCw />
               </button>
             )}
-            <button onClick={() => modal.current?.showModal()}>
+            <button
+              onClick={() => {
+                modal.current?.showModal();
+                void api("status")
+                  .then(update)
+                  .catch(() => {});
+              }}
+            >
               <Settings2 />
               {connected ? "Withings" : sample ? "Connect Withings" : "Data & goal"}
             </button>
@@ -1131,6 +1191,48 @@ function App() {
           </section>
         )}
         <section>
+          <div className="row">
+            <span className="tile">
+              <Smartphone />
+            </span>
+            <div>
+              <b>Withings Android</b>
+              <small>
+                {mac.matLast
+                  ? "Last sync · " + new Date(mac.matLast).toLocaleString()
+                  : mac.matPaired
+                    ? "Paired · Waiting for sleep data"
+                    : "Upload sleep data from the patched app over Tailscale"}
+              </small>
+            </div>
+            <button
+              disabled={busy}
+              onClick={() => run(async () => setMatCode((await api("mat-pair")).code))}
+            >
+              {matCode ? "New code" : mac.matPaired ? "Pair again" : "Pair Withings"}
+            </button>
+          </div>
+          {mac.matPaired && (
+            <button
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  await api("mat-unpair");
+                  setMatCode("");
+                  update(await api("status"));
+                })
+              }
+            >
+              Revoke Withings access
+            </button>
+          )}
+          {matCode && (
+            <p className="pin">
+              <strong>{matCode}</strong>Enter in Sleep → Sync to MySleep within 5 minutes
+            </p>
+          )}
+        </section>
+        <section>
           {connected ? (
             <div className="row">
               <span className="tile">
@@ -1251,6 +1353,7 @@ function App() {
                     set(samples);
                     select(0);
                     pair("");
+                    setMatCode("");
                     modal.current?.close();
                   });
               }}

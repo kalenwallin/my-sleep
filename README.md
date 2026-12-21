@@ -1,5 +1,12 @@
 <h1 align="center">MySleep</h1>
 
+## Direct Withings delivery on Android
+
+The personal patched Withings app can deliver seven days hourly, or all local history on demand, to the MySleep inbox without a Mac. **Data & goal** shows the latest direct transfer. Turn off **Automatic Mac sync** there to skip automatic Mac requests while retaining manual sync and the pairing. Pending nights are included in the next Mac sync.
+
+The Expo config plugin in `mobile/plugins` installs a write-only Android provider. Run `npx expo prebuild --platform android --no-install` from `mobile` after changing it. Both apps check the expected package and signer. The current pins match the personal builds, including MySleep's Expo template debug certificate. Use a private release key and update the pins before distribution.
+
+
 <p align="center">
   <img src="docs/web-last-night.png" alt="MySleep web dashboard showing the Last Night view" width="520">
   &nbsp;

@@ -28,6 +28,7 @@
       ]
     },
     "plugins": [
+      "./plugins/withSleepInbox",
       "expo-router",
       "expo-secure-store",
       "expo-font",

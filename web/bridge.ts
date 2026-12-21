@@ -178,6 +178,12 @@ export function bridge(): Plugin {
         | undefined;
       let syncing: Promise<Night[]> | undefined;
       let phone = read<{ token?: string }>("phone", {}).token ?? account?.phone;
+      const mat = read<{ token?: string; last?: number }>("mat-upload", {});
+      let matToken = mat.token,
+        matLast = mat.last;
+      let matCode = "",
+        matUntil = 0,
+        matTries = 0;
       let pairing = "",
         until = 0,
         tries = 0,
@@ -315,6 +321,64 @@ export function bridge(): Plugin {
       const service = createServer(async (req, res) => {
         res.setHeader("Cache-Control", "no-store");
         const auth = req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
+        if (req.method === "POST" && auth && req.url === "/mat-pair") {
+          if (!matCode || Date.now() > matUntil || ++matTries > 6 || auth !== matCode) {
+            res.writeHead(403).end();
+            return;
+          }
+          matCode = "";
+          try {
+            const token = randomBytes(32).toString("hex");
+            write("mat-upload", { token });
+            matToken = token;
+            matLast = undefined;
+            res
+              .writeHead(200, { "Content-Type": "application/json" })
+              .end(JSON.stringify({ token }));
+          } catch {
+            res.writeHead(500).end();
+          }
+          return;
+        }
+        const history = req.url === "/mat-history";
+        if (history || req.url === "/mat-upload") {
+          if (req.method !== "POST" || !auth || auth !== matToken) {
+            res.writeHead(403).end();
+            return;
+          }
+          try {
+            const { series } = JSON.parse(await text(req, 4 * 1024 * 1024));
+            if (!Array.isArray(series) || series.length > 12000 || auth !== matToken)
+              throw Error("Invalid upload");
+            const now = Date.now() / 1000;
+            // A history batch starts at any date but covers at most four days of sessions.
+            const first = series[0]?.startdate;
+            let end = history ? 1 : now - 8 * day;
+            for (const row of series) {
+              if (
+                !Number.isSafeInteger(row.startdate) ||
+                !Number.isSafeInteger(row.enddate) ||
+                row.startdate < end ||
+                (history && row.enddate - first > 4 * day) ||
+                ![0, 1, 2, 3].includes(row.state) ||
+                row.enddate - row.startdate < 30 ||
+                row.enddate > now + 300
+              )
+                throw Error("Invalid interval");
+              end = row.enddate;
+            }
+            const nights = tag(normalize(series), "Withings Android");
+            receive(nights, "Withings Android");
+            matLast = Date.now();
+            write("mat-upload", { token: matToken, last: matLast });
+            res
+              .writeHead(200, { "Content-Type": "application/json" })
+              .end(JSON.stringify({ nights: nights.length }));
+          } catch {
+            res.writeHead(422).end();
+          }
+          return;
+        }
         if (
           !["/sleep", "/pad-sync", "/pad-status", "/pad-cancel", "/pad-nights"].includes(
             req.url ?? "",
@@ -423,7 +487,7 @@ export function bridge(): Plugin {
       // Vite runs a restarted config before closing the old server, so wait for the
       // dev server to listen before taking port 3015 and the Serve config.
       server.httpServer?.once("listening", () => {
-        if (phone && !closed)
+        if ((phone || matToken) && !closed)
           enable().catch((e: Error) =>
             server.config.logger.warn(`MySleep phone access: ${e.message}`, { timestamp: true }),
           );
@@ -488,6 +552,8 @@ export function bridge(): Plugin {
               return send({
                 connected: !!account,
                 paired: !!phone,
+                matPaired: !!matToken,
+                matLast,
                 nights: cached().length,
                 last,
                 problem: ready ? problem : waiting,
@@ -562,6 +628,18 @@ export function bridge(): Plugin {
             }
             case "/withings/sync":
               return send(await load());
+            case "/withings/mat-unpair":
+              rmSync(dir + "/mat-upload", { force: true });
+              matToken = undefined;
+              matLast = undefined;
+              matCode = "";
+              return send({});
+            case "/withings/mat-pair":
+              await enable();
+              matCode = String(randomInt(10000000, 100000000));
+              matTries = 0;
+              matUntil = Date.now() + 300000;
+              return send({ code: matCode });
             case "/withings/pair":
               if (!account && !cached().length)
                 throw Error("Import a Withings archive or connect Withings first.");
@@ -574,11 +652,14 @@ export function bridge(): Plugin {
               if (syncing) throw Error("Wait for sync to finish.");
               pending = undefined;
               account = null;
+              matToken = undefined;
+              matLast = undefined;
+              matCode = "";
               phone = undefined;
               pairing = "";
               disable();
               service.close();
-              for (const f of ["account", "nights", "phone", "settings"])
+              for (const f of ["account", "nights", "phone", "settings", "mat-upload"])
                 rmSync(dir + "/" + f, { force: true });
               // Keep the seen list so archives already in Downloads stay cleared.
               write("imports", { seen: read<Imports>("imports", { seen: {} }).seen });

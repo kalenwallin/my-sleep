@@ -4,8 +4,10 @@ export type Minute = {
   rr?: number;
   snoring?: number;
   mvt_score?: number;
-  /** Heart rate variability (SDNN, ms). Only archives provide it. */
+  /** Heart rate variability (SDNN, ms). Filtered by recording quality. */
   sdnn?: number;
+  /** Chest movement rate in breaths per minute. */
+  chest?: number;
 };
 export type Session = {
   start: number;
@@ -15,7 +17,7 @@ export type Session = {
 };
 /** alternatives: other recordings of the main sleep that disagree with it. */
 export type Night = Session & { naps?: Session[]; alternatives?: Session[] };
-export const vitals = ["hr", "rr", "snoring", "mvt_score", "sdnn"] as const;
+export const vitals = ["hr", "rr", "snoring", "mvt_score", "sdnn", "chest"] as const;
 export type Segment = {
   startdate: number;
   enddate: number;
@@ -271,7 +273,7 @@ export function normalize(series: Segment[]) {
   return result;
 }
 export function respiratoryRate(m: Minute) {
-  return m.rr != null && m.rr > 0 ? m.rr : NaN;
+  return m.rr != null && m.rr > 0 ? m.rr : m.chest != null && m.chest > 0 ? m.chest : NaN;
 }
 export function breaths(value: number) {
   return Number.isFinite(value) ? value.toFixed(1) + " br/min" : "—";
@@ -308,6 +310,7 @@ export function stats(n: Night) {
   const time = new Date(n.start * 1000);
   const bed = ((time.getHours() + 12) % 24) * 60 + time.getMinutes() - 720;
   const hr = mean(asleep.map((m) => m.hr!)),
+    sdnn = mean(asleep.map((m) => m.sdnn!)),
     rr = mean(asleep.map(respiratoryRate));
   const counts = stages.map((_, i) => n.minutes.filter((m) => m.stage === i).length);
   const snore = n.minutes.some((m) => m.snoring != null)
@@ -322,6 +325,9 @@ export function stats(n: Night) {
     efficiency,
     bed,
     hr,
+    sdnn,
+    chest: mean(asleep.map((m) => m.chest!)),
+    separateChest: n.minutes.some((m) => m.chest != null && m.rr != null && m.rr !== m.chest),
     rr,
     counts,
     snore,
@@ -752,7 +758,11 @@ function fingerprint(r: Session) {
   let hash = 17;
   for (const m of r.minutes) {
     hash = Math.imul(hash, 31) + m.stage;
-    for (const k of vitals) hash = Math.imul(hash, 31) + Math.round((m[k] ?? -1) * 100);
+    // Keep fingerprints for recordings approved before chest rate was added.
+    for (const k of vitals) {
+      if (k === "chest" && m.chest == null) continue;
+      hash = Math.imul(hash, 31) + Math.round((m[k] ?? -1) * 100);
+    }
   }
   return hash;
 }

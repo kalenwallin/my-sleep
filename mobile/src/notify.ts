@@ -1,6 +1,7 @@
 import * as BackgroundTask from "expo-background-task";
 import * as Notifications from "expo-notifications";
 import * as TaskManager from "expo-task-manager";
+import { directSync, incoming } from "./inbox";
 import { exchange, savedSync, store } from "./mac";
 import {
   duration,
@@ -38,24 +39,33 @@ export async function checkForNewNight() {
   if (!store.exists) return;
   const snapshot = await store.text();
   const saved = JSON.parse(snapshot);
-  // Unpaired phones and demo data have nothing to pull.
-  if (saved.synced == null || !saved.nights.length) return;
-  const before = parse(saved.nights);
+  const before: Night[] = saved.nights.length ? parse(saved.nights) : [];
   const out = savedSync(saved);
-  const { nights: data, settings: shared } = await exchange("pad-nights", out);
-  // A foreground edit or sync during the request takes precedence.
-  if (!store.exists || store.textSync() !== snapshot) return;
-  const nights = merge([...before, ...parse(data)]);
-  const settings = shared ? mergeSettings(shared, out.settings) : out.settings;
-  store.write(
-    JSON.stringify({
-      nights,
-      settings,
-      pending: shared ? [] : out.nights,
-      synced: Date.now(),
-      health: saved.health ?? null,
-    }),
-  );
+  const files = incoming();
+  let nights: Night[];
+  let settings = out.settings;
+  if (files.length) {
+    // Keep the inbox until the foreground state has also caught up.
+    const next = directSync(before, out.nights, files);
+    if (next.direct <= (saved.direct ?? 0)) return;
+    nights = next.nights;
+    store.write(JSON.stringify({ ...saved, ...next }));
+  } else {
+    if (saved.autoMac === false || saved.synced == null || !before.length) return;
+    const { nights: data, settings: shared } = await exchange("pad-nights", out);
+    if (!store.exists || store.textSync() !== snapshot) return;
+    nights = merge([...before, ...parse(data)]);
+    if (shared) settings = mergeSettings(shared, settings);
+    store.write(
+      JSON.stringify({
+        ...saved,
+        nights,
+        settings,
+        pending: shared ? [] : out.nights,
+        synced: Date.now(),
+      }),
+    );
+  }
   if (newest(nights) <= newest(before)) return;
   const { s, score } = report(
     editedNights(approvedNights(nights, settings.approvals), settings.edits),

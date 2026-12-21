@@ -657,3 +657,22 @@ test("phone, Mac and website end with the same settings and score", () => {
   expect(score(phone)).toBe(score(web));
   expect(approvedNights(ns, phone.approvals)[0].sources).toEqual(["RingConn"]);
 });
+
+test("Withings Android preserves chest rate, prefers direct RR and excludes awake HRV", () => {
+  const [n] = normalize([
+    {
+      startdate: start,
+      enddate: start + 120,
+      state: 1,
+      chest: { [start]: 12, [start + 60]: 14 },
+      rr: { [start]: 16 },
+      sdnn: { [start]: 48 },
+      snoring: { [start]: 60, [start + 60]: 0 },
+    },
+    { startdate: start + 120, enddate: start + 180, state: 0, sdnn: { [start + 120]: 70 } },
+  ]);
+  expect(n.minutes[0].chest).toBe(12);
+  expect(stats(n).rr).toBe(15);
+  expect(stats(n).sdnn).toBe(48);
+  expect(stats(n).snore).toBe(1);
+});
