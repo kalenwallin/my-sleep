@@ -38,10 +38,10 @@ export function duration(n: number) {
   return (n < 0 ? "−" : "") + (m >= 60 ? Math.floor(m / 60) + "h " : "") + (m % 60) + "m";
 }
 export const heartColor = "#ff839f";
-/** Color for a night's time asleep: heart-rate red under 5h, Awake under 7h or from 10h, else the default. */
+/** Color for a night's time asleep: heart-rate red under 5h, Awake under 7h or over 9h, else the default. */
 export function asleepColor(minutes: number) {
   const h = Math.round(minutes) / 60;
-  return h < 5 ? heartColor : h < 7 || h >= 10 ? colors[0] : undefined;
+  return h < 5 ? heartColor : h < 7 || h > 9 ? colors[0] : undefined;
 }
 /** Hours that split the sleep range bar. The third band is the recommended 7–9 hours. */
 export const sleepLimits = [6, 7, 9];
@@ -56,7 +56,7 @@ export function sleepRange(minutes: number) {
     band,
     /** Marker position along the whole bar, from 0 to 100. */
     at: (band + within) * 25,
-    color: asleepColor(m) ?? (band === 2 ? colors[3] : colors[0]),
+    color: asleepColor(m) ?? colors[3],
     text:
       band < 2
         ? "Try getting to bed earlier or getting up later."
