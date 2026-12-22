@@ -8,7 +8,6 @@ import {
   ChartNoAxesCombined,
   HeartPulse,
   Wind,
-  AlarmClock,
   Sun,
   Activity,
   ChevronDown,
@@ -577,6 +576,11 @@ function Report({
               </span>
             ))}
           </div>
+          <div className="sleep-facts">
+            <div>
+              Longest uninterrupted sleep <b>{duration(s.longest)}</b>
+            </div>
+          </div>
         </SleepEditor>
       </article>
       {!isNap && <Regularity key={n.start} ns={ns} />}
@@ -634,22 +638,6 @@ function Report({
           />
         </article>
       )}
-      <article className="half">
-        <h3>
-          <AlarmClock /> Sleep interruptions
-        </h3>
-        <div className="sleep-facts">
-          <div>
-            Awakenings <b>{s.awakenings}</b>
-          </div>
-          <div>
-            Time awake during sleep <b>{duration(s.awake)}</b>
-          </div>
-          <div>
-            Longest uninterrupted sleep <b>{duration(s.longest)}</b>
-          </div>
-        </div>
-      </article>
       <article className="half">
         <h3>
           <Activity />
