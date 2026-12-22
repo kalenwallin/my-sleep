@@ -19,6 +19,8 @@ import {
   timeOfDay,
   sleepRange,
   asleepColor,
+  colors,
+  heartColor,
   chartIndex,
   trendReading,
   stats,
@@ -763,7 +765,10 @@ test("sleep range places time asleep in equal-width bands around 7–9 hours", (
   expect(place(540)).toEqual([2, 75]);
   expect(place(541)[0]).toBe(3);
   expect(place(900)).toEqual([3, 100]);
-  // The time asleep turns the band's color everywhere outside the sweet spot.
-  for (const m of [299, 300, 419, 541, 600]) expect(asleepColor(m)).toBe(sleepRange(m).color);
-  for (const m of [420, 540]) expect(asleepColor(m)).toBeUndefined();
+  // The time asleep always has the same color as its band.
+  for (const m of [0, 299, 359, 360, 419, 420, 540, 541, 600])
+    expect(asleepColor(m)).toBe(sleepRange(m).color);
+  for (const m of [0, 301, 359]) expect(asleepColor(m)).toBe(heartColor);
+  for (const m of [360, 419, 541]) expect(asleepColor(m)).toBe(colors[0]);
+  for (const m of [420, 540]) expect(asleepColor(m)).toBe(colors[3]);
 });
