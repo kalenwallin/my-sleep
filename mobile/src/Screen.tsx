@@ -65,6 +65,10 @@ import {
   parse,
   report,
   trends,
+  regularity,
+  timeOfDay,
+  bedColor,
+  riseColor,
   sleepGuide,
   type SleepGuide,
   trendReading,
@@ -911,6 +915,151 @@ function NightView({ ns, goal, original }: { ns: Night[]; goal: number; original
     </>
   );
 }
+const weekHeight = 220;
+function Regularity({ ns }: { ns: Night[] }) {
+  const r = regularity(ns);
+  const [i, select] = useState(6);
+  const { date: label, night } = r.slots[i];
+  return (
+    <Card>
+      <Row>
+        <T bold size={17}>
+          Regularity
+        </T>
+        <T color={muted}>Last 7 days</T>
+      </Row>
+      <View style={{ gap: 4 }}>
+        <T bold size={26} color={r.rating.color}>
+          {r.rating.label}
+        </T>
+        <T color={muted}>{r.rating.text}</T>
+      </View>
+      <View style={{ gap: 4 }}>
+        <T medium color={blue}>
+          {label}
+          {night ? " · " + night.times : " · No recording"}
+        </T>
+        {night && (
+          <T size={12} color={muted}>
+            {night.versus}
+          </T>
+        )}
+      </View>
+      <View style={{ flexDirection: "row" }}>
+        <View style={{ width: 44, height: weekHeight, marginTop: 10 }}>
+          {r.ticks.map((t) => (
+            <View
+              key={t}
+              style={{
+                position: "absolute",
+                top: (r.at(t) * weekHeight) / 100 - 10,
+                height: 20,
+                justifyContent: "center",
+              }}
+            >
+              <T size={11} color={muted}>
+                {timeOfDay(t, true)}
+              </T>
+            </View>
+          ))}
+        </View>
+        <View style={{ flex: 1, flexDirection: "row" }}>
+          <View
+            pointerEvents="none"
+            style={{ position: "absolute", top: 10, left: 0, right: 0, height: weekHeight }}
+          >
+            <Svg width="100%" height={weekHeight} style={{ overflow: "visible" }}>
+              {r.ticks.map((t) => (
+                <Line
+                  key={t}
+                  x1="0"
+                  x2="100%"
+                  y1={(r.at(t) * weekHeight) / 100}
+                  y2={(r.at(t) * weekHeight) / 100}
+                  stroke="#264169"
+                />
+              ))}
+              {[[r.bed.avg, bedColor] as const, [r.rise.avg, riseColor] as const].map(
+                ([avg, color]) => (
+                  <Line
+                    key={color}
+                    x1="0"
+                    x2="100%"
+                    y1={(r.at(avg) * weekHeight) / 100}
+                    y2={(r.at(avg) * weekHeight) / 100}
+                    stroke={color}
+                    strokeWidth={1.5}
+                    strokeDasharray={[5, 5]}
+                  />
+                ),
+              )}
+            </Svg>
+          </View>
+          {r.slots.map((v, j) => (
+            <Pressable
+              key={v.date}
+              accessibilityRole="button"
+              accessibilityState={{ selected: i === j, disabled: !v.night }}
+              accessibilityLabel={
+                v.date +
+                (v.night
+                  ? ", " + v.night.times + ", " + duration(v.night.asleep) + " asleep"
+                  : ", no recording")
+              }
+              disabled={!v.night}
+              onPress={() => select(j)}
+              style={[css.weekNight, i === j && { backgroundColor: "#84baff1c" }]}
+            >
+              <View style={{ width: 12, height: weekHeight }}>
+                {v.night && (
+                  <View
+                    style={{
+                      position: "absolute",
+                      width: 12,
+                      top: (r.at(v.night.bed) * weekHeight) / 100,
+                      height: ((r.at(v.night.rise) - r.at(v.night.bed)) * weekHeight) / 100,
+                      borderRadius: 6,
+                      backgroundColor: i === j ? "#a9cbff" : colors[1],
+                    }}
+                  />
+                )}
+              </View>
+              <T size={12} medium>
+                {v.weekday}
+              </T>
+              {(v.night ? duration(v.night.asleep).split(" ") : ["—"]).map((part) => (
+                <T key={part} size={11} color={muted}>
+                  {part}
+                </T>
+              ))}
+            </Pressable>
+          ))}
+        </View>
+      </View>
+      <T size={12} color={muted}>
+        Tap a day to compare it with the 7-day average. Time asleep is shown under each day.
+      </T>
+      {(
+        [
+          ["Avg. bedtime", r.bed, bedColor],
+          ["Avg. rise time", r.rise, riseColor],
+          ["Avg. time asleep", r.asleep, undefined],
+        ] as const
+      ).map(([name, v, color]) => (
+        <Row key={name}>
+          <T color={color}>{(color ? "┅ " : "") + name}</T>
+          <T bold>
+            {color ? timeOfDay(v.avg) : duration(v.avg)} ±{duration(v.spread)}
+          </T>
+        </Row>
+      ))}
+      <Guidance guide={r.guide} />
+      <T size={12} color={muted}>
+        {r.note}
+      </T>
+    </Card>
+  );
+}
 function NightReport({
   ns,
   goal,
@@ -1014,6 +1163,7 @@ function NightReport({
           ))}
         </SleepEditor>
       </Card>
+      {!isNap && <Regularity key={n.start} ns={ns} />}
       <Card>
         <Row>
           <T bold size={17}>
@@ -1830,6 +1980,7 @@ const css = StyleSheet.create({
     justifyContent: "space-between",
     marginBottom: 8,
   },
+  weekNight: { flex: 1, alignItems: "center", gap: 2, paddingVertical: 10, borderRadius: 10 },
   week: { flexDirection: "row", gap: 3 },
   weekday: { flex: 1, alignItems: "center", paddingVertical: 5 },
   day: {

@@ -15,6 +15,8 @@ import {
   normalize,
   report,
   trends,
+  regularity,
+  timeOfDay,
   chartIndex,
   trendReading,
   stats,
@@ -714,4 +716,36 @@ test("mat vitals trend below respiratory rate and hide without readings", () => 
   for (const name of ["Chest movement rate", "HRV (SDNN)", "Snoring", "Movement"])
     expect(bare).not.toContain(name);
   expect(bare).toContain("Sleep efficiency");
+});
+
+test("regularity lines up seven wake dates on one clock and leaves gaps", () => {
+  // Wake dates June 4–10. Local times, so the test holds in any time zone.
+  const sleep = (d: number, hour: number, minutes: number) => ({
+    start: new Date(2026, 5, d, hour).getTime() / 1000,
+    minutes: Array.from({ length: minutes }, () => ({ stage: 1 })),
+  });
+  // 11 PM–7 AM, except June 9, which starts after midnight: 1 AM–7 AM.
+  const week = [sleep(9, 23, 480), sleep(9, 1, 360), sleep(7, 23, 480), sleep(4, 23, 480)];
+  const r = regularity([...week, sleep(1, 23, 480)]);
+  expect(r.slots.map((v) => v.night?.bed)).toEqual([
+    undefined,
+    -60,
+    undefined,
+    undefined,
+    -60,
+    60,
+    -60,
+  ]);
+  expect(r.slots[6].date).toBe("Wed, Jun 10");
+  expect(r.count).toBe(4);
+  expect(timeOfDay(r.bed.avg)).toBe("11:30 PM");
+  expect(timeOfDay(r.rise.avg)).toBe("7:00 AM");
+  expect(r.rise.spread).toBe(0);
+  expect(r.rating.label).toBe("Fair");
+  expect(r.slots[5].night!.versus).toBe("Bed 1h 30m later · Rise average · Sleep 1h 30m shorter");
+  expect([r.at(-60), r.at(420)]).toEqual([0, 100]);
+  expect(r.ticks).toEqual([0, 180, 360]);
+  expect(regularity(week.slice(2)).rating.label).toBe("Not enough nights");
+  // A main sleep within one day is not pushed back to the evening before.
+  expect(regularity([sleep(10, 13, 300)]).slots[6].night!.bed).toBe(780);
 });

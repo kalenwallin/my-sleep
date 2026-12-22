@@ -4,6 +4,7 @@ import { memo, type PointerEvent, useState, useEffect, useRef, type ReactNode } 
 import Dexie from "dexie";
 import {
   Moon,
+  CalendarClock,
   ChartNoAxesCombined,
   HeartPulse,
   Wind,
@@ -51,6 +52,10 @@ import {
   trendReading,
   chartIndex,
   trends,
+  regularity,
+  timeOfDay,
+  bedColor,
+  riseColor,
   order,
   colors,
   stages,
@@ -571,6 +576,7 @@ function Report({
           </div>
         </SleepEditor>
       </article>
+      {!isNap && <Regularity key={n.start} ns={ns} />}
       <article className="half">
         <h3>
           <HeartPulse color={heartColor} />
@@ -731,6 +737,98 @@ function Report({
         </article>
       )}
     </div>
+  );
+}
+function Regularity({ ns }: { ns: Night[] }) {
+  const r = regularity(ns);
+  const [i, select] = useState(6);
+  const { date: label, night } = r.slots[i];
+  return (
+    <article className="full">
+      <h3>
+        <CalendarClock /> Regularity <small>Last 7 days · {r.count} recorded</small>
+      </h3>
+      <div className="regularity">
+        <div>
+          <h2 style={{ color: r.rating.color }}>{r.rating.label}</h2>
+          <p>{r.rating.text}</p>
+          <div className="sleep-facts">
+            {(
+              [
+                ["Avg. bedtime", r.bed, bedColor],
+                ["Avg. rise time", r.rise, riseColor],
+                ["Avg. time asleep", r.asleep, undefined],
+              ] as const
+            ).map(([name, v, color]) => (
+              <div key={name}>
+                <span>
+                  {color && <i style={{ borderColor: color }} />}
+                  {name}
+                </span>
+                <span>
+                  <b>{color ? timeOfDay(v.avg) : duration(v.avg)}</b> ±{duration(v.spread)}
+                </span>
+              </div>
+            ))}
+          </div>
+          <Guidance guide={r.guide} />
+          <small>{r.note}</small>
+        </div>
+        <div>
+          <div className="week-readout" aria-live="polite">
+            <b>
+              {label}
+              {night && " · " + night.times + " · " + duration(night.asleep) + " asleep"}
+            </b>
+            <small>{night ? night.versus + " (vs. 7-day average)" : "No recording"}</small>
+          </div>
+          <div className="week">
+            <div className="week-lines" aria-hidden="true">
+              {r.ticks.map((t) => (
+                <div key={t} style={{ top: r.at(t) + "%" }}>
+                  <span>{timeOfDay(t, true)}</span>
+                </div>
+              ))}
+              <div className="avg" style={{ top: r.at(r.bed.avg) + "%", borderColor: bedColor }} />
+              <div
+                className="avg"
+                style={{ top: r.at(r.rise.avg) + "%", borderColor: riseColor }}
+              />
+            </div>
+            {r.slots.map((v, j) => (
+              <button
+                key={v.date}
+                disabled={!v.night}
+                aria-pressed={i === j}
+                aria-label={
+                  v.date +
+                  (v.night
+                    ? ", " + v.night.times + ", " + duration(v.night.asleep) + " asleep"
+                    : ", no recording")
+                }
+                onClick={() => select(j)}
+                onFocus={() => select(j)}
+                onPointerEnter={() => v.night && select(j)}
+              >
+                <span className="week-track">
+                  {v.night && (
+                    <i
+                      style={{
+                        top: r.at(v.night.bed) + "%",
+                        height: r.at(v.night.rise) - r.at(v.night.bed) + "%",
+                      }}
+                    />
+                  )}
+                </span>
+                <b>{v.weekday}</b>
+                <small>{v.night ? duration(v.night.asleep) : "—"}</small>
+              </button>
+            ))}
+          </div>
+          <small className="week-caption">Time asleep is shown under each day</small>
+        </div>
+      </div>
+    </article>
   );
 }
 function Guidance({ guide }: { guide: SleepGuide }) {

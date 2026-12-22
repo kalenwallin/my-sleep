@@ -554,6 +554,109 @@ export function trends(ns: Night[], days: number, goal = 480) {
   return { metrics: metrics.filter((m) => m.data.some(Number.isFinite)), groups, recent };
 }
 /** Match the evenly spaced samples in line(), including drags past either edge. */
+/** A time on the axis, in minutes from midnight. Evenings before it are negative. */
+export function timeOfDay(minutes: number, short = false) {
+  const m = ((Math.round(minutes) % 1440) + 1440) % 1440;
+  const hour = Math.floor(m / 60);
+  return (
+    (hour % 12 || 12) +
+    (short ? "" : ":" + String(m % 60).padStart(2, "0")) +
+    (hour < 12 ? " AM" : " PM")
+  );
+}
+export const bedColor = "#b694ff";
+export const riseColor = colors[0];
+/**
+ * Main sleep on the seven wake dates ending with the first night, placed on one clock so
+ * bedtimes, rise times and lengths line up. Days without a recording stay as gaps.
+ */
+export function regularity(ns: Night[]) {
+  const last = calendar(ns[0]);
+  const slots = Array.from({ length: 7 }, (_, i) => {
+    const key = last - 6 + i;
+    const on = (options: Intl.DateTimeFormatOptions) =>
+      new Date(key * day * 1000).toLocaleDateString("en-US", { ...options, timeZone: "UTC" });
+    const labels = {
+      weekday: on({ weekday: "short" }),
+      date: on({ weekday: "short", month: "short", day: "numeric" }),
+    };
+    const n = ns.find((v) => calendar(v) === key);
+    if (!n) return { ...labels, night: null };
+    const from = new Date(n.start * 1000),
+      to = new Date(wake(n) * 1000);
+    const before = key - Date.UTC(from.getFullYear(), from.getMonth(), from.getDate()) / 86400000;
+    const night = {
+      start: n.start,
+      bed: from.getHours() * 60 + from.getMinutes() - before * 1440,
+      rise: to.getHours() * 60 + to.getMinutes(),
+      asleep: n.minutes.filter(isSleep).length,
+    };
+    return { ...labels, night };
+  });
+  const nights = slots.flatMap((v) => v.night ?? []);
+  const summarize = (key: "bed" | "rise" | "asleep") => {
+    const values = nights.map((v) => v[key]);
+    const avg = mean(values);
+    return { avg, spread: Math.sqrt(mean(values.map((v) => (v - avg) ** 2))) };
+  };
+  const bed = summarize("bed"),
+    rise = summarize("rise"),
+    asleep = summarize("asleep");
+  const lo = Math.floor(Math.min(...nights.map((v) => v.bed)) / 60) * 60,
+    hi = Math.ceil(Math.max(...nights.map((v) => v.rise)) / 60) * 60;
+  const step = hi - lo > 900 ? 360 : 180;
+  const ticks: number[] = [];
+  // Adding 0 turns a negative zero into midnight.
+  for (let t = Math.ceil(lo / step) * step + 0; t <= hi; t += step) ticks.push(t);
+  const spread = Math.max(bed.spread, rise.spread);
+  const rating =
+    nights.length < 3
+      ? { label: "Not enough nights", color: undefined, text: "Needs 3 recorded nights to rate." }
+      : spread <= 30
+        ? {
+            label: "Good",
+            color: colors[3],
+            text: "Your bed and rise times were consistent.",
+          }
+        : spread <= 60
+          ? { label: "Fair", color: colors[0], text: "Your bed or rise times shifted somewhat." }
+          : {
+              label: "Irregular",
+              color: heartColor,
+              text: "Your bed or rise times shifted a lot.",
+            };
+  const compare = (value: number, avg: number, more: string, less: string) => {
+    const d = Math.round(value - avg);
+    return d ? duration(Math.abs(d)) + " " + (d > 0 ? more : less) : "average";
+  };
+  return {
+    rating,
+    count: nights.length,
+    bed,
+    rise,
+    asleep,
+    ticks,
+    /** Vertical position of a time on the chart, from 0 at the top to 100. */
+    at: (minutes: number) => (100 * (minutes - lo)) / (hi - lo),
+    slots: slots.map(({ night, ...labels }) => ({
+      ...labels,
+      night: night && {
+        ...night,
+        times: timeOfDay(night.bed) + " – " + timeOfDay(night.rise),
+        versus: [
+          "Bed " + compare(night.bed, bed.avg, "later", "earlier"),
+          "Rise " + compare(night.rise, rise.avg, "later", "earlier"),
+          "Sleep " + compare(night.asleep, asleep.avg, "longer", "shorter"),
+        ].join(" · "),
+      },
+    })),
+    guide: {
+      text: "Aim for the same bed and rise times daily, within about 1 hour on weekends.",
+      url: habits,
+    },
+    note: "Rated by how far bed and rise times typically fall from their 7-day averages: Good within 30m, Fair within 1h. Main sleep only.",
+  };
+}
 export function chartIndex(x: number, width: number, length: number) {
   if (width <= 0 || length <= 1) return 0;
   return Math.round(Math.max(0, Math.min(1, x / width)) * (length - 1));
