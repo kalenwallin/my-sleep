@@ -833,6 +833,7 @@ function Regularity({ ns }: { ns: Night[] }) {
                       style={{
                         top: r.at(v.night.bed) + "%",
                         height: r.at(v.night.rise) - r.at(v.night.bed) + "%",
+                        background: asleepColor(v.night.asleep),
                       }}
                     />
                   )}
@@ -842,7 +843,10 @@ function Regularity({ ns }: { ns: Night[] }) {
               </button>
             ))}
           </div>
-          <small className="week-caption">Time asleep is shown under each day</small>
+          <small className="week-caption">
+            Time asleep is under each day and sets the bar color: teal 7–9h, orange 6–7h or over 9h,
+            red under 6h
+          </small>
         </div>
       </div>
     </article>

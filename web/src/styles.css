@@ -1057,10 +1057,6 @@ code {
   position: absolute;
   inset-inline: 0;
   border-radius: 7px;
-  background: #548dff;
-}
-.week button[aria-pressed="true"] i {
-  background: #a9cbff;
 }
 .week-caption {
   display: block;

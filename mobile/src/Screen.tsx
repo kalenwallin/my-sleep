@@ -1078,7 +1078,7 @@ function Regularity({ ns }: { ns: Night[] }) {
                       top: (r.at(v.night.bed) * weekHeight) / 100,
                       height: ((r.at(v.night.rise) - r.at(v.night.bed)) * weekHeight) / 100,
                       borderRadius: 6,
-                      backgroundColor: i === j ? "#a9cbff" : colors[1],
+                      backgroundColor: asleepColor(v.night.asleep),
                     }}
                   />
                 )}
@@ -1096,7 +1096,8 @@ function Regularity({ ns }: { ns: Night[] }) {
         </View>
       </View>
       <T size={12} color={muted}>
-        Tap a day to compare it with the 7-day average. Time asleep is shown under each day.
+        Tap a day to compare it with the 7-day average. Time asleep is under each day and sets the
+        bar color: teal 7–9h, orange 6–7h or over 9h, red under 6h.
       </T>
       {(
         [
