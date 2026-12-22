@@ -1221,6 +1221,10 @@ function NightReport({
               <T bold>{duration(s.counts[k])}</T>
             </Row>
           ))}
+          <Row>
+            <T>Longest uninterrupted sleep</T>
+            <T bold>{duration(s.longest)}</T>
+          </Row>
         </SleepEditor>
       </Card>
       {!isNap && <Regularity key={n.start} ns={ns} />}
@@ -1298,23 +1302,6 @@ function NightReport({
           </Row>
         </Card>
       )}
-      <Card>
-        <T bold size={17}>
-          Sleep interruptions
-        </T>
-        <Row>
-          <T>Awakenings</T>
-          <T bold>{s.awakenings}</T>
-        </Row>
-        <Row>
-          <T>Time awake during sleep</T>
-          <T bold>{duration(s.awake)}</T>
-        </Row>
-        <Row>
-          <T>Longest uninterrupted sleep</T>
-          <T bold>{duration(s.longest)}</T>
-        </Row>
-      </Card>
       {!!n.naps?.length && (
         <Card>
           <Row>
