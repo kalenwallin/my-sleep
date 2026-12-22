@@ -52,6 +52,9 @@ import {
   type SleepGuide,
   trendReading,
   chartIndex,
+  minuteAt,
+  stageMinute,
+  stageRun,
   trends,
   regularity,
   timeOfDay,
@@ -180,9 +183,17 @@ function Chart({
     </div>
   );
 }
-function Cursor({ pos, children }: { pos: number; children: ReactNode }) {
+function Cursor({
+  pos,
+  line = true,
+  children,
+}: {
+  pos: number;
+  line?: boolean;
+  children: ReactNode;
+}) {
   return (
-    <div className="cursor" style={{ left: pos * 100 + "%" }}>
+    <div className={line ? "cursor" : "cursor label-only"} style={{ left: pos * 100 + "%" }}>
       <span style={{ transform: "translateX(-" + pos * 100 + "%)" }}>{children}</span>
     </div>
   );
@@ -204,6 +215,105 @@ const StagePlot = memo(function StagePlot({ night }: { night: Night }) {
     </svg>
   );
 });
+/**
+ * Hovering reads the whole stage; pressing or dragging reads one minute, which stays until the
+ * pointer moves to another stage. On touch, a tap reads the stage and a hold reads one minute.
+ */
+function StageTimeline({ night, children }: { night: Night; children: ReactNode }) {
+  const length = night.minutes.length;
+  const [i, set] = useState(-1);
+  const [single, setSingle] = useState(false);
+  const press = useRef<{ x: number; timer?: number }>(null);
+  const run = i >= 0 ? stageRun(night, i) : null;
+  const row = run ? order.indexOf(night.minutes[i].stage) : -1;
+  const at = (e: PointerEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return minuteAt(e.clientX - r.left, r.width, length);
+  };
+  const show = (minute: number, one: boolean) => {
+    set(minute);
+    setSingle(one);
+  };
+  const release = () => {
+    clearTimeout(press.current?.timer);
+    press.current = null;
+  };
+  const clear = () => {
+    release();
+    show(-1, false);
+  };
+  return (
+    <div
+      className="timeline inspect"
+      role="slider"
+      aria-label="Minute of sleep"
+      aria-valuemin={0}
+      aria-valuemax={length - 1}
+      aria-valuenow={Math.max(0, i)}
+      aria-valuetext={run && !single ? run.text : stageMinute(night, Math.max(0, i))}
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+          e.preventDefault();
+          show(Math.min(length - 1, Math.max(0, i + (e.key === "ArrowLeft" ? -1 : 1))), true);
+        } else if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          show(Math.max(0, i), !single);
+        }
+      }}
+      onFocus={(e) => {
+        if (e.currentTarget.matches(":focus-visible")) show(0, true);
+      }}
+      onBlur={clear}
+      onPointerDown={(e) => {
+        if (e.button || !e.isPrimary) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        const j = at(e);
+        press.current = { x: e.clientX };
+        if (e.pointerType === "touch")
+          press.current.timer = window.setTimeout(() => show(j, true), 250);
+        else show(j, true);
+      }}
+      onPointerMove={(e) => {
+        const j = at(e);
+        if (press.current) {
+          const touch = e.pointerType === "touch";
+          if (touch && !single && Math.abs(e.clientX - press.current.x) < 6) return;
+          clearTimeout(press.current.timer);
+          show(j, true);
+        } else if (!single || !run || j < run.from || j >= run.to) show(j, false);
+      }}
+      onPointerUp={(e) => {
+        if (press.current && e.pointerType === "touch") show(at(e), false);
+        release();
+      }}
+      onPointerCancel={release}
+      onPointerLeave={(e) => {
+        if (!press.current && e.pointerType !== "touch") clear();
+      }}
+    >
+      <StagePlot night={night} />
+      {run && !single && row >= 0 && (
+        <div
+          className="stage-run"
+          style={{
+            left: (run.from * 100) / length + "%",
+            width: ((run.to - run.from) * 100) / length + "%",
+            // Matches the bars in StagePlot: 20 of every 30 units, in a plot 120 units high.
+            top: ((row * 30 + 5) * 100) / 120 + "%",
+            height: (20 * 100) / 120 + "%",
+          }}
+        />
+      )}
+      {run && (
+        <Cursor pos={(single ? i : (run.from + run.to) / 2) / length} line={single || row < 0}>
+          {single ? stageMinute(night, i) : run.text}
+        </Cursor>
+      )}
+      {children}
+    </div>
+  );
+}
 function SleepEditor({
   original,
   change,
@@ -221,7 +331,7 @@ function SleepEditor({
     return (
       <>
         <h3>
-          <Layers /> Sleep stages <small>Hover or use arrow keys</small>
+          <Layers /> Sleep stages <small>Hover for a stage, click or drag for one minute</small>
           {full > 1 && (
             <button
               onClick={() => {
@@ -459,9 +569,7 @@ function Report({
   const { s, avg, count, parts, score } = report(ns, goal);
   const n = ns[0],
     a = n.minutes,
-    times = a.map((_, i) => clock(n.start + i * 60)),
-    [i, set] = useState(-1);
-  const m = a[i];
+    times = a.map((_, i) => clock(n.start + i * 60));
   const ticks = (
     <div className="ticks">
       {[0, 1, 2, 3, 4].map((t) => (
@@ -533,40 +641,7 @@ function Report({
                 </div>
               ))}
             </div>
-            <div
-              className="timeline"
-              role="slider"
-              aria-label="Minute of sleep"
-              aria-valuemin={0}
-              aria-valuemax={a.length - 1}
-              aria-valuenow={Math.max(0, i)}
-              aria-valuetext={times[i] ?? times[0]}
-              tabIndex={0}
-              onKeyDown={(e) => {
-                if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-                  e.preventDefault();
-                  set(Math.min(a.length - 1, Math.max(0, i + (e.key === "ArrowLeft" ? -1 : 1))));
-                }
-              }}
-              onFocus={() => set(0)}
-              onBlur={() => set(-1)}
-              onPointerLeave={() => set(-1)}
-              onPointerMove={(e) => {
-                const r = e.currentTarget.getBoundingClientRect();
-                set(
-                  Math.min(a.length - 1, Math.floor(((e.clientX - r.left) * a.length) / r.width)),
-                );
-              }}
-            >
-              <StagePlot night={n} />
-              {m && (
-                <Cursor pos={i / a.length}>
-                  {times[i]} · {stages[m.stage] ?? (m.stage === 15 ? "Out of bed" : "Unclassified")}{" "}
-                  · {reading(m.hr!, "bpm")}
-                </Cursor>
-              )}
-              {ticks}
-            </div>
+            <StageTimeline night={n}>{ticks}</StageTimeline>
           </div>
           <div className="legend">
             {order.map((k) => (

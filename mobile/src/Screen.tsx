@@ -1,4 +1,9 @@
-import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
+import {
+  GestureDetector,
+  useCompetingGestures,
+  usePanGesture,
+  useTapGesture,
+} from "react-native-gesture-handler";
 import {
   memo,
   useEffect,
@@ -73,6 +78,9 @@ import {
   type SleepGuide,
   trendReading,
   chartIndex,
+  minuteAt,
+  stageMinute,
+  stageRun,
   colors,
   stages,
   order,
@@ -541,10 +549,16 @@ function Graph({
     </>
   );
 }
+const stageHeight = 126;
 const StagePlot = memo(function StagePlot({ night }: { night: Night }) {
   const a = night.minutes;
   return (
-    <Svg width="100%" height={126} viewBox={"0 0 " + a.length + " 120"} preserveAspectRatio="none">
+    <Svg
+      width="100%"
+      height={stageHeight}
+      viewBox={"0 0 " + a.length + " 120"}
+      preserveAspectRatio="none"
+    >
       {order.map((k, i) => (
         <Path
           key={k}
@@ -558,6 +572,81 @@ const StagePlot = memo(function StagePlot({ night }: { night: Night }) {
     </Svg>
   );
 });
+
+/** Tapping selects a stage's whole range. Holding reads the minute under the finger. */
+function StageTimeline({ night }: { night: Night }) {
+  const length = night.minutes.length;
+  const [selected, select] = useState(-1);
+  const [holding, hold] = useState(false);
+  const [width, resize] = useState(1);
+  const i = Math.min(selected, length - 1);
+  const run = i >= 0 && !holding ? stageRun(night, i) : null;
+  const row = i >= 0 ? order.indexOf(night.minutes[i].stage) : -1;
+  const at = (x: number) => minuteAt(x, width, length);
+  const tap = useTapGesture({
+    maxDuration: 250,
+    runOnJS: true,
+    onActivate: (event) => {
+      const j = at(event.x);
+      // Tapping the selected stage again clears it.
+      select(run && j >= run.from && j < run.to ? -1 : j);
+    },
+  });
+  // A swipe before the hold completes should scroll the page.
+  const inspect = usePanGesture({
+    activateAfterLongPress: 250,
+    shouldCancelWhenOutside: false,
+    runOnJS: true,
+    onActivate: (event) => {
+      select(at(event.x));
+      hold(true);
+    },
+    onUpdate: (event) => select(at(event.x)),
+    onFinalize: () => hold(false),
+  });
+  const gesture = useCompetingGestures(tap, inspect);
+  return (
+    <View style={{ gap: 8 }}>
+      <T color={blue}>
+        {run?.text ??
+          (i >= 0 ? stageMinute(night, i) : "Tap for a stage’s range, hold for one minute")}
+      </T>
+      <GestureDetector gesture={gesture}>
+        <View onLayout={(e) => resize(e.nativeEvent.layout.width)}>
+          <View pointerEvents="none">
+            <StagePlot night={night} />
+            {i >= 0 && (!run || row >= 0) && (
+              <View
+                style={[
+                  { position: "absolute" },
+                  run
+                    ? {
+                        // The border sits outside the bar so short stages keep their color.
+                        left: (width * run.from) / length - 1.5,
+                        width: (width * (run.to - run.from)) / length + 3,
+                        // Matches the bars in StagePlot: 22 of every 30 units, 120 units high.
+                        top: ((row * 30 + 3) * stageHeight) / 120 - 1.5,
+                        height: (22 * stageHeight) / 120 + 3,
+                        borderWidth: 1.5,
+                        borderRadius: 2,
+                        borderColor: white,
+                      }
+                    : {
+                        top: 0,
+                        bottom: 0,
+                        left: (width * i) / length,
+                        width: 1.5,
+                        backgroundColor: white,
+                      },
+                ]}
+              />
+            )}
+          </View>
+        </View>
+      </GestureDetector>
+    </View>
+  );
+}
 
 function TrimTimeline({
   night,
@@ -1200,20 +1289,9 @@ function NightReport({
       </Card>
       <Card>
         <SleepEditor key={wake(n)} original={original} change={change} current={n}>
-          <Inspectable
-            night={n}
-            format={(m) =>
-              [
-                stages[m.stage] ?? (m.stage === 15 ? "Out of bed" : "Unclassified"),
-                reading(m.hr!, "bpm"),
-              ].join(" · ")
-            }
-          >
-            <StagePlot night={n} />
-          </Inspectable>
+          <StageTimeline night={n} />
           <Row>
             <T color={muted}>{clock(n.start)}</T>
-            <T color={muted}>Drag to inspect</T>
             <T color={muted}>{clock(wake(n))}</T>
           </Row>
           {order.map((k) => (

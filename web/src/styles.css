@@ -490,6 +490,21 @@ article td:nth-child(2) {
   pointer-events: none;
   z-index: 2;
 }
+.cursor.label-only {
+  border-left: 0;
+}
+.timeline.inspect {
+  cursor: pointer;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.stage-run {
+  position: absolute;
+  outline: 2px solid #eef5ff;
+  border-radius: 2px;
+  pointer-events: none;
+}
 .cursor span {
   display: block;
   position: absolute;

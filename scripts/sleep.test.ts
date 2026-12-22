@@ -22,6 +22,9 @@ import {
   colors,
   heartColor,
   chartIndex,
+  minuteAt,
+  stageMinute,
+  stageRun,
   trendReading,
   stats,
   parse,
@@ -68,6 +71,26 @@ test("duration, missing readings and awake time", () => {
   // The awake minute before sleep onset is trimmed away.
   expect(n.start).toBe(start + 60);
   expect(s.efficiency).toBe(100);
+});
+test("a stage run spans its unbroken minutes and averages the heart rates it has", () => {
+  const n = {
+    start,
+    minutes: [
+      { stage: 1, hr: 90 },
+      { stage: 2, hr: 50 },
+      { stage: 2 },
+      { stage: 2, hr: 54 },
+      { stage: 1 },
+      { stage: 2, hr: 80 },
+    ],
+  };
+  for (const i of [1, 2, 3]) expect(stageRun(n, i)).toMatchObject({ from: 1, to: 4, hr: 52 });
+  expect(stageRun(n, 2).text).toBe("11:51 PM – 11:54 PM · Deep · 3m · avg 52 bpm");
+  expect(stageRun(n, 0)).toMatchObject({ from: 0, to: 1, hr: 90 });
+  expect(stageRun(n, 5)).toMatchObject({ from: 5, to: 6, hr: 80 });
+  expect(stageRun(n, 4).text).toEndWith("Light · 1m · no heart rate");
+  expect(stageMinute(n, 3)).toBe("11:53 PM · Deep · 54 bpm");
+  expect([-5, 0, 99, 100, 599, 700].map((x) => minuteAt(x, 600, 6))).toEqual([0, 0, 0, 1, 5, 5]);
 });
 test("calendar window excludes selected night and days before the baseline", () => {
   const ns = [night(start), night(start - 30 * day + 1200), night(start - 31 * day)];

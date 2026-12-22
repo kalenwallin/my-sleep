@@ -683,6 +683,38 @@ export function chartIndex(x: number, width: number, length: number) {
   if (width <= 0 || length <= 1) return 0;
   return Math.round(Math.max(0, Math.min(1, x / width)) * (length - 1));
 }
+/** The minute under a position on the stage timeline, where every minute has equal width. */
+export function minuteAt(x: number, width: number, length: number) {
+  if (width <= 0) return 0;
+  return Math.max(0, Math.min(length - 1, Math.floor((x * length) / width)));
+}
+const stageName = (stage: number) =>
+  stages[stage] ?? (stage === 15 ? "Out of bed" : "Unclassified");
+/** One recorded minute: its time, stage and heart rate. */
+export function stageMinute(n: Session, i: number) {
+  const m = n.minutes[i];
+  return [clock(n.start + i * 60), stageName(m.stage), reading(m.hr!, "bpm")].join(" · ");
+}
+/** The unbroken stretch of one stage around a minute. `to` is the first minute after it. */
+export function stageRun(n: Session, i: number) {
+  const { stage } = n.minutes[i];
+  let from = i,
+    to = i + 1;
+  while (from > 0 && n.minutes[from - 1].stage === stage) from--;
+  while (to < n.minutes.length && n.minutes[to].stage === stage) to++;
+  const hr = mean(n.minutes.slice(from, to).map((m) => m.hr!));
+  return {
+    from,
+    to,
+    hr,
+    text: [
+      clock(n.start + from * 60) + " – " + clock(n.start + to * 60),
+      stageName(stage),
+      duration(to - from),
+      Number.isFinite(hr) ? "avg " + reading(hr, "bpm") : "no heart rate",
+    ].join(" · "),
+  };
+}
 export function trendReading(unit: string, v: number) {
   if (!Number.isFinite(v)) return "—";
   switch (unit) {
