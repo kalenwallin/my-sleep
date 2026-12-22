@@ -1,4 +1,8 @@
+![MySleep cover art](.github/readme/cover.png)
+
 <h1 align="center">MySleep</h1>
+
+![MySleep screenshots](.github/readme/screenshots.png)
 
 ## Direct Withings delivery on Android
 
