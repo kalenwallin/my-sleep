@@ -78,6 +78,8 @@ import {
   order,
   duration,
   asleepColor,
+  sleepRange,
+  sleepLimits,
   heartColor,
   line,
   bridge,
@@ -915,6 +917,63 @@ function NightView({ ns, goal, original }: { ns: Night[]; goal: number; original
     </>
   );
 }
+function SleepRangeBar({ minutes }: { minutes: number }) {
+  const r = sleepRange(minutes);
+  return (
+    <View
+      accessible
+      accessibilityLabel={duration(minutes) + " asleep. " + r.text + " Sweet spot is 7 to 9 hours."}
+      style={{ gap: 6 }}
+    >
+      <T color={muted}>{r.text}</T>
+      <View style={{ height: 28, justifyContent: "flex-end" }}>
+        <View style={{ flexDirection: "row", gap: 3 }}>
+          {[0, 1, 2, 3].map((band) => (
+            <View
+              key={band}
+              style={{
+                flex: 1,
+                height: 7,
+                backgroundColor: band === r.band ? r.color : "#34547e",
+                borderTopLeftRadius: band ? 0 : 4,
+                borderBottomLeftRadius: band ? 0 : 4,
+                borderTopRightRadius: band === 3 ? 4 : 0,
+                borderBottomRightRadius: band === 3 ? 4 : 0,
+              }}
+            />
+          ))}
+        </View>
+        <View
+          style={{
+            position: "absolute",
+            bottom: 0,
+            left: `${r.at}%`,
+            width: 10,
+            marginLeft: -5,
+            alignItems: "center",
+          }}
+        >
+          <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: white }} />
+          <View style={{ width: 2, height: 14, backgroundColor: white }} />
+        </View>
+      </View>
+      <View style={{ flexDirection: "row", marginHorizontal: "12.5%" }}>
+        {sleepLimits.map((h) => (
+          <View key={h} style={{ flex: 1, alignItems: "center" }}>
+            <T size={12} color={muted}>
+              {h}h
+            </T>
+          </View>
+        ))}
+      </View>
+      <View style={{ marginLeft: "50%", width: "25%", alignItems: "center" }}>
+        <T size={12} medium>
+          Sweet spot
+        </T>
+      </View>
+    </View>
+  );
+}
 const weekHeight = 220;
 function Regularity({ ns }: { ns: Night[] }) {
   const r = regularity(ns);
@@ -1120,6 +1179,7 @@ function NightReport({
             <T color={colors[3]}>{reading(s.efficiency, "%")} efficient</T>
           </View>
         </Row>
+        {!isNap && <SleepRangeBar minutes={s.total} />}
         {!isNap && (
           <B label={open ? "Hide calculation" : "How was I scored?"} press={() => toggle(!open)} />
         )}

@@ -43,6 +43,28 @@ export function asleepColor(minutes: number) {
   const h = Math.round(minutes) / 60;
   return h < 5 ? heartColor : h < 7 || h >= 10 ? colors[0] : undefined;
 }
+/** Hours that split the sleep range bar. The third band is the recommended 7–9 hours. */
+export const sleepLimits = [6, 7, 9];
+/** Where a night's time asleep falls on a bar of four equal-width bands. */
+export function sleepRange(minutes: number) {
+  const m = Math.round(minutes);
+  const band = m < 360 ? 0 : m < 420 ? 1 : m <= 540 ? 2 : 3;
+  // The outer bands run from 0 hours and to 12 hours.
+  const edges = [0, ...sleepLimits, 12].map((h) => h * 60);
+  const within = Math.min(1, (m - edges[band]) / (edges[band + 1] - edges[band]));
+  return {
+    band,
+    /** Marker position along the whole bar, from 0 to 100. */
+    at: (band + within) * 25,
+    color: asleepColor(m) ?? (band === 2 ? colors[3] : colors[0]),
+    text:
+      band < 2
+        ? "Try getting to bed earlier or getting up later."
+        : band === 2
+          ? "You slept within the recommended 7–9 hours."
+          : "You slept longer than the recommended 7–9 hours.",
+  };
+}
 export function clock(t: number) {
   return new Date(t * 1000).toLocaleTimeString("en-US", {
     hour: "numeric",

@@ -40,6 +40,8 @@ import {
   date,
   duration,
   asleepColor,
+  sleepRange,
+  sleepLimits,
   heartColor,
   clock,
   wake,
@@ -503,6 +505,7 @@ function Report({
             <p>{reading(s.efficiency, "%")} efficient</p>
           </div>
         </div>
+        {!isNap && <SleepRangeBar minutes={s.total} />}
         {!isNap && (
           <details>
             <summary>
@@ -736,6 +739,32 @@ function Report({
           </table>
         </article>
       )}
+    </div>
+  );
+}
+function SleepRangeBar({ minutes }: { minutes: number }) {
+  const r = sleepRange(minutes);
+  return (
+    <div className="sleep-range">
+      <p>{r.text}</p>
+      <div
+        className="range-bar"
+        role="img"
+        aria-label={duration(minutes) + " asleep. Sweet spot is 7 to 9 hours."}
+      >
+        {[0, 1, 2, 3].map((band) => (
+          <i key={band} style={band === r.band ? { background: r.color } : undefined} />
+        ))}
+        <span className="range-marker" style={{ left: r.at + "%" }} />
+      </div>
+      <div className="range-labels" aria-hidden="true">
+        {sleepLimits.map((h, i) => (
+          <span key={h} style={{ left: (i + 1) * 25 + "%" }}>
+            {h}h
+          </span>
+        ))}
+        <b>Sweet spot</b>
+      </div>
     </div>
   );
 }

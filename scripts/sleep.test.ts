@@ -17,6 +17,7 @@ import {
   trends,
   regularity,
   timeOfDay,
+  sleepRange,
   chartIndex,
   trendReading,
   stats,
@@ -748,4 +749,17 @@ test("regularity lines up seven wake dates on one clock and leaves gaps", () => 
   expect(regularity(week.slice(2)).rating.label).toBe("Not enough nights");
   // A main sleep within one day is not pushed back to the evening before.
   expect(regularity([sleep(10, 13, 300)]).slots[6].night!.bed).toBe(780);
+});
+
+test("sleep range places time asleep in equal-width bands around 7–9 hours", () => {
+  const place = (m: number) => [sleepRange(m).band, sleepRange(m).at];
+  expect(place(0)).toEqual([0, 0]);
+  expect(place(359)[0]).toBe(0);
+  expect(place(360)).toEqual([1, 25]);
+  expect(place(390)).toEqual([1, 37.5]);
+  expect(place(420)).toEqual([2, 50]);
+  // Nine hours is still recommended.
+  expect(place(540)).toEqual([2, 75]);
+  expect(place(541)[0]).toBe(3);
+  expect(place(900)).toEqual([3, 100]);
 });

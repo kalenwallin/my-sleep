@@ -1073,3 +1073,62 @@ code {
     gap: 20px;
   }
 }
+.sleep-range {
+  margin-bottom: 18px;
+}
+.sleep-range p {
+  text-align: center;
+}
+.range-bar {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+  margin-top: 26px;
+}
+.range-bar i {
+  height: 7px;
+  background: #34547e;
+}
+.range-bar i:first-child {
+  border-radius: 4px 0 0 4px;
+}
+.range-bar i:nth-child(4) {
+  border-radius: 0 4px 4px 0;
+}
+.range-marker {
+  position: absolute;
+  bottom: 0;
+  width: 2px;
+  height: 20px;
+  margin-left: -1px;
+  background: white;
+}
+.range-marker::before {
+  content: "";
+  position: absolute;
+  top: -4px;
+  left: -4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: white;
+}
+.range-labels {
+  position: relative;
+  height: 36px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--dim);
+}
+.range-labels > * {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.range-labels b {
+  top: 18px;
+  left: 62.5%;
+  color: #f0f6ff;
+  font-weight: 500;
+}
