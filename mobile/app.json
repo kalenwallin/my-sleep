@@ -9,7 +9,7 @@
     "userInterfaceStyle": "dark",
     "android": {
       "package": "com.kalenwallin.mysleep",
-      "allowBackup": false,
+      "allowBackup": true,
       "blockedPermissions": [
         "android.permission.RECORD_AUDIO",
         "android.permission.READ_EXTERNAL_STORAGE",
@@ -29,8 +29,9 @@
     },
     "plugins": [
       "./plugins/withSleepInbox",
+      "./plugins/withBackup",
       "expo-router",
-      "expo-secure-store",
+      ["expo-secure-store", { "configureAndroidBackup": false }],
       "expo-font",
       ["expo-notifications", { "icon": "./assets/notification-icon.png", "color": "#86baff" }],
       "react-native-health-connect",

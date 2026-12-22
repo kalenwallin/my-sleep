@@ -19,6 +19,10 @@ The Expo config plugin in `mobile/plugins` installs a write-only Android provide
 
 Open [MySleep](http://localhost:3014) on the Mac. The [dev-directory dashboard](http://localhost:7400) starts and stops the MySleep process. The site runs on loopback. Both clients clearly mark generated sample nights until you load recordings.
 
+## Google backup
+
+Android backs up saved nights, settings and undelivered Withings files to the phone's Google account about once a day, through `mobile/plugins/DailyBackup.kt`. This needs backup turned on in Android settings and a screen lock, which encrypts the backup. The Mac pairing is not included, so pair again after a restore. To back up now, run `adb shell bmgr backupnow com.kalenwallin.mysleep`. Android restores the backup when the app is installed again with the same signing key. Run `npx expo prebuild --platform android --no-install` from `mobile` after changing the plugin.
+
 ## Get your sleep data
 
 Withings only allows Public API access with a Withings+ subscription, even for a personal app. Without it, use the free data archive.
