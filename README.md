@@ -68,6 +68,14 @@ Android can import sleep that other apps save to Health Connect, such as a RingC
 
 Each session is labeled with the app that wrote it. Where it overlaps a mat recording, the night shows both, and the longer one counts as main sleep. Heart rate and respiratory rate come from the same app's readings during the session; a ring samples them every few minutes, so the charts join its readings. Stages map to awake, light, deep and REM. A session without stages counts as unclassified sleep. Health Connect has no snoring or movement data. Withings appears only if the Withings app writes sleep to Health Connect.
 
+### Phone estimate
+
+Android can estimate nights that nothing else recorded, such as on a trip without a mat or ring. Open **Data & goal**, turn on **Estimate missing nights**, and allow Usage access for MySleep. If Android says the setting is restricted, open MySleep's App info page, choose **Allow restricted settings** from the menu, and try again.
+
+The estimate is the longest overnight stretch, from 3 to 14 hours, between putting the phone down and next unlocking it. Waking the screen without unlocking doesn't end it. A check of up to 3 minutes between midnight and 6 AM counts as awake time. An alarm or call shown over the lock screen can count as an unlock. MySleep reads only screen, lock and power events, not which apps were used.
+
+A phone estimate has times but no stages. It isn't scored or counted in Trends. Any overlapping recording replaces it, and so does another recording of at least 3 hours on the same wake date. Android keeps usage events for only a few days, so the periodic background check also saves estimates to `estimates.json`. Estimates reach the Mac and website on the next sync, where the same rules apply. **Clear phone data** removes them and turns the feature off. The native code is in `mobile/modules/phone-usage`.
+
 ## Privacy and calculations
 
 The Mac holds OAuth credentials, the phone token, a recording cache and a list of imported archives under `~/.config/mysleep/` with owner-only file permissions. Archives stay in Downloads. MySleep only reads them. The browser stores nights in Dexie / IndexedDB. Android stores nights in the app sandbox and the pairing token in SecureStore. Nights read from Health Connect stay on the phone; they don't reach the Mac or the website. The optional pairing action starts a separate HTTPS Tailscale Serve endpoint on port 8454 pointing to the token-protected phone service on loopback port 3015. Only the paired phone token or a short-lived code can request data. Pairing another phone replaces the token. Clear data on the Mac to remove its credentials, phone token, cache and current browser data. Archives already in Downloads stay skipped after clearing. Choose one manually to import it again. Clear the phone and any other browser copies separately. Remove app access at Withings to revoke provider authorization.

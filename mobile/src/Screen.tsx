@@ -36,7 +36,8 @@ import * as SecureStore from "expo-secure-store";
 import Svg, { Path, Rect, Circle, Line } from "react-native-svg";
 import { exchange, host, macRequest, savedSync, store } from "./mac";
 import { directSync, incoming } from "./inbox";
-import { enableNotifications } from "./notify";
+import { enableNotifications, startChecks } from "./notify";
+import { clearEstimates, openUsageSettings, readEstimates, usageAccess } from "./usage";
 import { connectHealth, openHealthSettings, readHealth } from "./health";
 import {
   type Night,
@@ -49,6 +50,8 @@ import {
   changeGoal,
   approvedNights,
   approvedIndex,
+  addEstimates,
+  isEstimate,
   type WakeEdits,
   type WakeEditor,
   editedNights,
@@ -117,7 +120,9 @@ type Data = {
   synced: Synced;
   /** When nights were last read from Health Connect, or null before it is connected. */
   health: Synced;
-  /** Nights the Mac may not have yet, from Health Connect or a file. */
+  /** Whether to estimate missing nights from phone use. */
+  phone: boolean;
+  /** Nights the Mac may not have yet, from Health Connect, a file or phone use. */
   pending: Night[];
 };
 const empty: Data = {
@@ -127,6 +132,7 @@ const empty: Data = {
   direct: null,
   synced: null,
   health: null,
+  phone: false,
   pending: [],
 };
 type MacPath = "sleep" | "pad-nights";
@@ -140,6 +146,10 @@ const State = createContext({
   direct: null as Synced,
   synced: null as Synced,
   health: null as Synced,
+  phone: false,
+  /** Whether Android lets MySleep read phone use. */
+  phoneAccess: false,
+  togglePhone: (_on: boolean) => {},
   /** Why the last automatic Mac sync failed, or "" after a successful one. */
   problem: "",
   /** Why the last automatic Health Connect read failed, or "" after a successful one. */
@@ -159,6 +169,7 @@ export function Provider({ children }: { children: ReactNode }) {
   const [data, setData] = useState(empty),
     [problem, setProblem] = useState(""),
     [healthProblem, setHealthProblem] = useState(""),
+    [phoneAccess, setPhoneAccess] = useState(false),
     [ready, setReady] = useState(false);
   // Syncs finish after later renders, so they merge into what was saved last, not a stale copy.
   const latest = useRef(empty),
@@ -187,6 +198,7 @@ export function Provider({ children }: { children: ReactNode }) {
           direct: v.direct ?? null,
           synced: v.synced ?? (paired ? 0 : null),
           health: v.health ?? null,
+          phone: v.phone ?? false,
           pending,
         };
         setData(latest.current);
@@ -290,6 +302,19 @@ export function Provider({ children }: { children: ReactNode }) {
       setHealthProblem(e instanceof Error ? e.message : String(e));
     }
   });
+  // Estimates fill nights nothing else recorded. Reading them after Health Connect avoids
+  // showing one for a night that has a recording.
+  const pullPhone = useEffectEvent(async () => {
+    setPhoneAccess(usageAccess());
+    if (!latest.current.phone) return;
+    const found = await readEstimates();
+    // It may have been turned off or cleared during the read.
+    if (!latest.current.phone) return;
+    const { nights, pending } = latest.current;
+    const next = addEstimates(real(nights), found);
+    if (next.added.length)
+      save({ nights: next.nights, pending: merge([...pending, ...next.added]) });
+  });
   useEffect(() => {
     if (!ready) return;
     const ingest = () => {
@@ -307,7 +332,10 @@ export function Provider({ children }: { children: ReactNode }) {
     const timer = setInterval(ingest, 15000);
     const both = () => {
       ingest();
-      void pullHealth().finally(() => void pull());
+      void pullHealth()
+        .then(pullPhone)
+        .catch(() => {})
+        .finally(() => void pull());
     };
     both();
     const subscription = AppState.addEventListener("change", (s) => {
@@ -323,6 +351,12 @@ export function Provider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (paired) void enableNotifications().catch(() => {});
   }, [paired]);
+  const estimating = ready && data.phone && phoneAccess;
+  useEffect(() => {
+    if (!estimating) return;
+    void startChecks().catch(() => {});
+    void pullPhone().catch(() => {});
+  }, [estimating]);
   if (!ready) return null;
   const { settings } = data;
   return (
@@ -340,6 +374,14 @@ export function Provider({ children }: { children: ReactNode }) {
         direct: data.direct,
         synced: data.synced,
         health: data.health,
+        phone: data.phone,
+        phoneAccess,
+        togglePhone(on) {
+          save({ phone: on });
+          const allowed = usageAccess();
+          setPhoneAccess(allowed);
+          if (on && !allowed) openUsageSettings();
+        },
         problem,
         healthProblem,
         approve(recording) {
@@ -353,6 +395,7 @@ export function Provider({ children }: { children: ReactNode }) {
         },
         clear() {
           for (const f of incoming()) f.delete();
+          clearEstimates();
           const { goal, changed } = latest.current.settings;
           save({
             ...empty,
@@ -562,6 +605,12 @@ const StagePlot = memo(function StagePlot({ night }: { night: Night }) {
       viewBox={"0 0 " + a.length + " 120"}
       preserveAspectRatio="none"
     >
+      {/* Sleep without a stage belongs to no row, so it fills the height. */}
+      <Path
+        d={a.map((m, j) => (m.stage === 5 ? "M" + j + " 60h1.1" : "")).join("")}
+        stroke="#285bd2"
+        strokeWidth={112}
+      />
       {order.map((k, i) => (
         <Path
           key={k}
@@ -807,7 +856,7 @@ function SleepEditor({
       <>
         <Row>
           <T size={18} bold>
-            Sleep stages
+            {isEstimate(original) ? "Sleep times" : "Sleep stages"}
           </T>
           {full > 1 && (
             <B
@@ -826,7 +875,7 @@ function SleepEditor({
     <>
       <View style={[css.row, { flexWrap: "wrap" }]}>
         <T bold size={18}>
-          Sleep stages
+          {isEstimate(original) ? "Sleep times" : "Sleep stages"}
         </T>
         <T color={colors[3]} bold>
           {clock(draft.start)} – {clock(end)}
@@ -942,6 +991,7 @@ function NightView({ ns, goal, original }: { ns: Night[]; goal: number; original
     [selection, setPick] = useState(0),
     pick = selection < options.length ? selection : 0,
     selected = options[pick];
+  const Report = isEstimate(selected.night) ? EstimateReport : NightReport;
   return (
     <>
       {options.length > 1 && (
@@ -999,7 +1049,7 @@ function NightView({ ns, goal, original }: { ns: Night[]; goal: number; original
           </View>
         </View>
       )}
-      <NightReport
+      <Report
         original={selected.original}
         key={pick}
         isNap={selected.isNap}
@@ -1212,17 +1262,51 @@ function Regularity({ ns }: { ns: Night[] }) {
     </Card>
   );
 }
-function NightReport({
-  ns,
-  goal,
-  original,
-  isNap,
-}: {
+type ReportProps = {
   isNap: boolean;
   ns: Night[];
   goal: number;
   original: Night;
-}) {
+};
+/** A night guessed from phone use has only times, so there is nothing to score or chart. */
+function EstimateReport({ ns: [n], original }: ReportProps) {
+  const { change } = useContext(State);
+  const s = stats(n);
+  return (
+    <>
+      <Card>
+        <T color={muted}>Phone estimate · Time asleep</T>
+        <T size={30} bold color={asleepColor(s.total)}>
+          {duration(s.total)}
+        </T>
+        <T>
+          {clock(n.start)} – {clock(wake(n))}
+        </T>
+        <T color={muted}>
+          Based on when you put your phone down and next unlocked it. It isn’t scored or counted in
+          Trends. A recording of this night replaces it.
+        </T>
+        <SleepRangeBar minutes={s.total} />
+      </Card>
+      <Card>
+        <SleepEditor key={wake(n)} original={original} change={change} current={n}>
+          <StageTimeline night={n} />
+          <Row>
+            <T color={muted}>{clock(n.start)}</T>
+            <T color={muted}>{clock(wake(n))}</T>
+          </Row>
+          {s.awake > 0 && (
+            <Row>
+              <T color={colors[0]}>● Checked phone</T>
+              <T bold>{duration(s.awake)}</T>
+            </Row>
+          )}
+        </SleepEditor>
+      </Card>
+    </>
+  );
+}
+function NightReport({ ns, goal, original, isNap }: ReportProps) {
   const { s, score, parts, avg, count } = report(ns, goal),
     n = ns[0],
     a = n.minutes;
@@ -1673,6 +1757,9 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
     direct,
     synced,
     health,
+    phone,
+    phoneAccess,
+    togglePhone,
     problem,
     healthProblem,
     setGoal,
@@ -1921,6 +2008,27 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
             {health !== null && (
               <B label="Health Connect access" press={() => openHealthSettings()} />
             )}
+            <T size={18} bold>
+              Phone estimate
+            </T>
+            <Row>
+              <T>Estimate missing nights</T>
+              <Switch
+                accessibilityLabel="Estimate missing nights from phone use"
+                value={phone}
+                onValueChange={togglePhone}
+              />
+            </Row>
+            <T color={muted}>
+              When nothing else records a night, MySleep uses the time between putting your phone
+              down and next unlocking it. It reads screen and lock times, not which apps you use.
+            </T>
+            {phone && !phoneAccess && (
+              <>
+                <T color={colors[0]}>Turn on Usage access for MySleep to start.</T>
+                <B label="Open Usage access" on press={openUsageSettings} />
+              </>
+            )}
             <Row>
               <B label="−" press={() => setGoal(Math.max(240, goal - 15))} />
               <T>Goal {duration(goal)}</T>
@@ -1965,7 +2073,9 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
               </View>
             </Row>
             <T color={muted}>
-              {recent.length} nights · {date(recent[0])} – {date(recent[recent.length - 1])}
+              {recent.length
+                ? `${recent.length} nights · ${date(recent[0])} – ${date(recent[recent.length - 1])}`
+                : "No recorded nights yet. Phone estimates aren’t counted here."}
             </T>
             <Card>
               <T bold size={17}>

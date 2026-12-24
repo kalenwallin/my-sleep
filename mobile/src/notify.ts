@@ -2,11 +2,13 @@ import * as BackgroundTask from "expo-background-task";
 import * as Notifications from "expo-notifications";
 import * as TaskManager from "expo-task-manager";
 import { directSync, incoming } from "./inbox";
+import { readEstimates } from "./usage";
 import { exchange, savedSync, store } from "./mac";
 import {
   duration,
   approvedNights,
   editedNights,
+  isEstimate,
   merge,
   mergeSettings,
   parse,
@@ -28,8 +30,14 @@ Notifications.setNotificationHandler({
   }),
 });
 
-/** The newest wake time among these nights, or 0 when there are none. */
-const newest = (ns: Night[]) => Math.max(0, ...ns.map(wake));
+const recorded = (ns: Night[]) => ns.filter((n) => !isEstimate(n));
+/** The newest wake time among these recordings, or 0 when there are none. */
+const newest = (ns: Night[]) => Math.max(0, ...recorded(ns).map(wake));
+
+/** Save phone estimates before Android drops the events. The app adds them when it opens. */
+async function keepEstimates() {
+  if (store.exists && JSON.parse(await store.text()).phone) await readEstimates();
+}
 
 /**
  * Pull the Mac's nights into the saved file. Returns the night to announce when a recording
@@ -51,7 +59,8 @@ export async function checkForNewNight() {
     nights = next.nights;
     store.write(JSON.stringify({ ...saved, ...next }));
   } else {
-    if (saved.autoMac === false || saved.synced == null || !before.length) return;
+    if (saved.autoMac === false || saved.synced == null || !recorded(before).length)
+      return;
     const { nights: data, settings: shared } = await exchange("pad-nights", out);
     if (!store.exists || store.textSync() !== snapshot) return;
     nights = merge([...before, ...parse(data)]);
@@ -68,7 +77,7 @@ export async function checkForNewNight() {
   }
   if (newest(nights) <= newest(before)) return;
   const { s, score } = report(
-    editedNights(approvedNights(nights, settings.approvals), settings.edits),
+    editedNights(approvedNights(recorded(nights), settings.approvals), settings.edits),
     settings.goal,
   );
   await Notifications.scheduleNotificationAsync({
@@ -81,6 +90,8 @@ export async function checkForNewNight() {
 }
 
 TaskManager.defineTask(task, async () => {
+  // An estimate that can't be read shouldn't stop the check, which needs the network.
+  await keepEstimates().catch(() => {});
   try {
     await checkForNewNight();
     return BackgroundTask.BackgroundTaskResult.Success;
@@ -88,6 +99,12 @@ TaskManager.defineTask(task, async () => {
     return BackgroundTask.BackgroundTaskResult.Failed;
   }
 });
+
+/** Start the periodic check. Phone estimates use it without a paired Mac or notifications. */
+export async function startChecks() {
+  if (!(await TaskManager.isTaskRegisteredAsync(task)))
+    await BackgroundTask.registerTaskAsync(task, { minimumInterval: 15 });
+}
 
 /** Ask for notification permission and start the periodic check once the phone is paired. */
 export async function enableNotifications() {
@@ -97,6 +114,5 @@ export async function enableNotifications() {
   });
   const { granted } = await Notifications.getPermissionsAsync();
   if (!granted && !(await Notifications.requestPermissionsAsync()).granted) return;
-  if (!(await TaskManager.isTaskRegisteredAsync(task)))
-    await BackgroundTask.registerTaskAsync(task, { minimumInterval: 15 });
+  await startChecks();
 }

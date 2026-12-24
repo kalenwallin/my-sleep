@@ -188,21 +188,43 @@ function combine(a: Session, b: Session): Session {
   const sources = [...new Set([...(a.sources ?? []), ...(b.sources ?? [])])];
   return { start, minutes, ...(sources.length ? { sources } : {}) };
 }
+/** Source of a night guessed from when the phone was put down and picked up. */
+export const phoneEstimate = "Phone estimate";
+export const isEstimate = (n: Session) =>
+  n.sources?.length === 1 && n.sources[0] === phoneEstimate;
 // Keep one calendar entry per wake date, with separate, non-overlapping sessions.
 // Prefer the longest recording, breaking ties in favor of the latest import. Copies of the
 // same sleep are combined, including a copy cut short. Differing recordings of main sleep
 // are kept as alternatives; differing copies of a nap are dropped.
+// A phone estimate only stands in for a missing night: the longest one for a wake date is kept
+// until a recording overlaps it or that date has a recording of at least three hours.
 export function merge(ns: Night[]): Night[] {
   const byDate = new Map<number, Session[]>();
+  const estimates: Session[] = [];
   for (const { naps = [], alternatives = [], ...main } of ns) {
     for (const session of [main, ...alternatives, ...naps]) {
       const n = trim(session);
       if (!n.minutes.some(isSleep)) continue;
+      if (isEstimate(n)) {
+        estimates.push(n);
+        continue;
+      }
       const key = calendar(n);
       const bucket = byDate.get(key) ?? [];
       bucket.push(n);
       byDate.set(key, bucket);
     }
+  }
+  const recorded = [...byDate.values()].flat();
+  for (const n of estimates.sort((a, b) => b.minutes.length - a.minutes.length)) {
+    const key = calendar(n);
+    const bucket = byDate.get(key) ?? [];
+    if (
+      recorded.some((o) => o.start < wake(n) && n.start < wake(o)) ||
+      bucket.some((o) => isEstimate(o) || o.minutes.length >= Math.min(180, n.minutes.length))
+    )
+      continue;
+    byDate.set(key, [...bucket, n]);
   }
   const result: Night[] = [];
   for (const bucket of byDate.values()) {
@@ -225,6 +247,71 @@ export function merge(ns: Night[]): Night[] {
     });
   }
   return result.sort((a, b) => b.start - a.start);
+}
+/** Android usage events: screen on and off, lock screen shown and hidden, shutdown and startup. */
+const usage = { on: 15, off: 16, locked: 17, unlocked: 18, shutdown: 26, startup: 27 };
+/**
+ * Guess nights from [time in ms, event type] pairs, oldest first. Each is an overnight stretch
+ * of 3 to 14 hours between putting the phone down and next unlocking it. Waking the screen
+ * without unlocking doesn't end a stretch. Neither does one check of up to 3 minutes between
+ * midnight and 6 AM with 90 minutes idle on each side; it counts as awake.
+ */
+export function phoneNights(events: [number, number][]): Night[] {
+  let screen = false,
+    // Without any lock events the phone has no lock screen, so a lit screen means use.
+    locked = events.some(([, type]) => type === usage.locked || type === usage.unlocked),
+    using = false,
+    // Unknown until the first use seen ends, so a stretch cut off by the oldest event is skipped.
+    down: number | undefined;
+  const idle: { from: number; to: number }[] = [];
+  for (const [ms, type] of events) {
+    if (type === usage.on) screen = true;
+    else if (type === usage.locked) locked = true;
+    else if (type === usage.unlocked) locked = false;
+    else if (type === usage.off || type === usage.shutdown || type === usage.startup)
+      screen = false;
+    const next = screen && !locked;
+    if (next === using) continue;
+    using = next;
+    const at = Math.round(ms / 60000) * 60;
+    if (!next) down = at;
+    else if (down !== undefined) {
+      idle.push({ from: down, to: at });
+      down = undefined;
+    }
+  }
+  const nights: { from: number; to: number; checks: [number, number][] }[] = [];
+  for (const [i, { from, to }] of idle.entries()) {
+    const last = nights.at(-1),
+      before = idle[i - 1];
+    if (
+      last &&
+      from - before.to <= 180 &&
+      new Date(before.to * 1000).getHours() < 6 &&
+      before.to - before.from >= 5400 &&
+      to - from >= 5400
+    ) {
+      last.checks.push([before.to, from]);
+      last.to = to;
+    } else nights.push({ from, to, checks: [] });
+  }
+  return nights.flatMap(({ from, to, checks }) => {
+    const middle = new Date(((from + to) / 2) * 1000).getHours();
+    if (to - from < 3 * 3600 || to - from > 14 * 3600 || (middle >= 10 && middle < 22)) return [];
+    const minutes = Array.from({ length: (to - from) / 60 }, (_, i) => {
+      const t = from + i * 60;
+      return { stage: checks.some(([a, b]) => t >= a && t < b) ? 0 : 5 };
+    });
+    return [{ start: from, minutes, sources: [phoneEstimate] }];
+  });
+}
+/** Add estimates for nights nothing recorded. `added` lists the ones that were new and kept. */
+export function addEstimates(nights: Night[], estimates: Night[]) {
+  const has = (ns: Night[], n: Night) =>
+    ns.some((o) => isEstimate(o) && o.start === n.start && o.minutes.length === n.minutes.length);
+  const merged = merge([...nights, ...estimates]);
+  const added = estimates.filter((n) => has(merged, n) && !has(nights, n));
+  return { nights: added.length ? merged : nights, added };
 }
 export function parse(data: unknown): Night[] {
   const raw = data as { body?: { series?: Segment[] }; series?: Segment[] };
@@ -375,7 +462,7 @@ export function report(nights: Night[], goal = 480) {
     s = stats(n);
   const past = nights
     .slice(1)
-    .filter((v) => calendar(n) - calendar(v) <= 30)
+    .filter((v) => !isEstimate(v) && calendar(n) - calendar(v) <= 30)
     .map(stats);
   const avg = (key: "total" | "efficiency" | "hr" | "rr" | "bed" | "snore") =>
     mean(past.map((v) => v[key]));
@@ -419,7 +506,9 @@ export const sleepGuide = {
   url: "https://www.nhlbi.nih.gov/health/sleep/how-much-sleep",
 };
 export type SleepGuide = typeof sleepGuide;
-export function trends(ns: Night[], days: number, goal = 480) {
+/** Phone estimates are left out, so `recent` is empty when nothing else was recorded. */
+export function trends(all: Night[], days: number, goal = 480) {
+  const ns = all.filter((n) => !isEstimate(n));
   const recent = ns.filter((n) => calendar(ns[0]) - calendar(n) < days).reverse();
   const rows = recent.map(stats);
   const averageSleep = mean(rows.map((r) => r.total));
@@ -600,9 +689,11 @@ export const bedColor = "#b694ff";
 export const riseColor = colors[0];
 /**
  * Main sleep on the seven wake dates ending with the first night, placed on one clock so
- * bedtimes, rise times and lengths line up. Days without a recording stay as gaps.
+ * bedtimes, rise times and lengths line up. Days without a recording, including those with
+ * only a phone estimate, stay as gaps. The first night must be a recording.
  */
-export function regularity(ns: Night[]) {
+export function regularity(all: Night[]) {
+  const ns = all.filter((n) => !isEstimate(n));
   const last = calendar(ns[0]);
   const slots = Array.from({ length: 7 }, (_, i) => {
     const key = last - 6 + i;
@@ -699,7 +790,7 @@ export function minuteAt(x: number, width: number, length: number) {
   return Math.max(0, Math.min(length - 1, Math.floor((x * length) / width)));
 }
 const stageName = (stage: number) =>
-  stages[stage] ?? (stage === 15 ? "Out of bed" : "Unclassified");
+  stages[stage] ?? (stage === 15 ? "Out of bed" : stage === 5 ? "Asleep" : "Unclassified");
 /** One recorded minute: its time, stage and heart rate. */
 export function stageMinute(n: Session, i: number) {
   const m = n.minutes[i];

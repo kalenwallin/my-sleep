@@ -86,6 +86,7 @@ import {
   type TrimSide,
   snapTrim,
   type SleepRange,
+  isEstimate,
 } from "../../../mobile/src/sleep";
 export const Route = createFileRoute("/")({ component: App, ssr: false });
 const db = new Dexie("MySleep");
@@ -202,6 +203,12 @@ const StagePlot = memo(function StagePlot({ night }: { night: Night }) {
   const a = night.minutes;
   return (
     <svg viewBox={"0 0 " + a.length + " 120"} preserveAspectRatio="none">
+      {/* Sleep without a stage belongs to no row, so it fills the height. */}
+      <path
+        d={a.map((v, j) => (v.stage === 5 ? "M" + j + " 60h1.1" : "")).join("")}
+        stroke="#285bd2"
+        strokeWidth="112"
+      />
       {order.map((k, row) => (
         <path
           key={k}
@@ -331,7 +338,8 @@ function SleepEditor({
     return (
       <>
         <h3>
-          <Layers /> Sleep stages <small>Hover for a stage, click or drag for one minute</small>
+          <Layers /> {isEstimate(original) ? "Sleep times" : "Sleep stages"}{" "}
+          <small>Hover for a stage, click or drag for one minute</small>
           {full > 1 && (
             <button
               onClick={() => {
@@ -360,7 +368,7 @@ function SleepEditor({
   return (
     <div className="end-editor">
       <h3>
-        <Layers /> Sleep stages{" "}
+        <Layers /> {isEstimate(original) ? "Sleep times" : "Sleep stages"}{" "}
         <b>
           {clock(draft.start)} – {clock(end)}
         </b>
@@ -509,6 +517,7 @@ function Last({
     [selection, setPick] = useState(0),
     pick = selection < options.length ? selection : 0,
     selected = options[pick];
+  const View = isEstimate(selected.night) ? EstimateReport : Report;
   return (
     <>
       {options.length > 1 && (
@@ -548,7 +557,7 @@ function Last({
           </div>
         </div>
       )}
-      <Report
+      <View
         original={selected.original}
         change={change}
         key={pick}
@@ -559,13 +568,53 @@ function Last({
     </>
   );
 }
-function Report({
-  ns,
-  goal,
-  original,
-  change,
-  isNap,
-}: WakeEditor & { isNap: boolean; ns: Night[]; goal: number }) {
+type ReportProps = WakeEditor & { isNap: boolean; ns: Night[]; goal: number };
+/** A night guessed from phone use has only times, so there is nothing to score or chart. */
+function EstimateReport({ ns: [n], original, change }: ReportProps) {
+  const s = stats(n);
+  return (
+    <div className="layout">
+      <article className="score">
+        <h3>
+          <Moon /> Phone estimate
+        </h3>
+        <div className="summary">
+          <div>
+            <small>Time asleep</small>
+            <h2 style={{ color: asleepColor(s.total) }}>{duration(s.total)}</h2>
+            <small>
+              {clock(n.start)} – {clock(wake(n))}
+            </small>
+          </div>
+        </div>
+        <SleepRangeBar minutes={s.total} />
+        <small>
+          Based on when you put your phone down and next unlocked it. It isn’t scored or counted in
+          Trends. A recording of this night replaces it.
+        </small>
+      </article>
+      <article className="stages">
+        <SleepEditor key={wake(n)} original={original} change={change} current={n}>
+          <StageTimeline night={n}>
+            <div className="ticks">
+              <span>{clock(n.start)}</span>
+              <span>{clock(wake(n))}</span>
+            </div>
+          </StageTimeline>
+          {s.awake > 0 && (
+            <div className="legend">
+              <span>
+                <i style={{ background: colors[0] }} />
+                Checked phone <b>{duration(s.awake)}</b>
+              </span>
+            </div>
+          )}
+        </SleepEditor>
+      </article>
+    </div>
+  );
+}
+function Report({ ns, goal, original, change, isNap }: ReportProps) {
   const { s, avg, count, parts, score } = report(ns, goal);
   const n = ns[0],
     a = n.minutes,
@@ -942,7 +991,9 @@ function Trends({ ns, goal }: { ns: Night[]; goal: number }) {
     <>
       <div className="between">
         <p>
-          {recent.length} recorded nights ending {date(ns[0])}
+          {recent.length
+            ? `${recent.length} recorded nights ending ${date(recent[recent.length - 1])}`
+            : "No recorded nights yet. Phone estimates aren’t counted here."}
         </p>
         <div className="switch">
           {[7, 30, 90].map((d) => (

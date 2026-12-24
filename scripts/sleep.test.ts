@@ -46,6 +46,10 @@ import {
   changeEdit,
   changeGoal,
   noSettings,
+  addEstimates,
+  isEstimate,
+  phoneEstimate,
+  phoneNights,
 } from "../mobile/src/sleep";
 import { download } from "../web/bridge";
 import { readArchive } from "../web/archive";
@@ -809,4 +813,102 @@ test("calendar bars show main sleep against the goal", () => {
   expect(asleepKey.map((k) => k.text)).toEqual(["7–9h", "6–7h or over 9h", "Under 6h"]);
   const [good, off, low] = asleepKey.map((k) => k.color);
   expect([420, 540, 360, 419, 541, 359].map(asleepColor)).toEqual([good, good, off, off, off, low]);
+});
+
+// Usage events for each stretch of phone use, given as local [day, hour, minute] ends.
+const at = (d: number, h: number, m = 0) => new Date(2026, 11, d, h, m).valueOf();
+const use = (from: number, to: number): [number, number][] => [
+  [from - 1000, 15],
+  [from, 18],
+  [to, 16],
+  [to + 500, 17],
+];
+const glance = (t: number): [number, number][] => [
+  [t, 15],
+  [t + 8000, 16],
+];
+test("phone nights run from the last use to the next unlock", () => {
+  const events = [
+    ...use(at(23, 21), at(24, 0, 30)),
+    // Six minutes of use is a real wake-up, so the stretch before it stays separate.
+    ...use(at(24, 3), at(24, 3, 6)),
+    ...glance(at(24, 7, 35)),
+    ...glance(at(24, 7, 43)),
+    ...use(at(24, 8, 16), at(24, 9)),
+    // A daytime stretch, and one still open, are not nights.
+    ...use(at(24, 15), at(24, 23)),
+  ];
+  const [n, ...rest] = phoneNights(events);
+  expect(rest).toEqual([]);
+  expect([n.start * 1000, wake(n) * 1000]).toEqual([at(24, 3, 6), at(24, 8, 16)]);
+  expect(isEstimate(n)).toBe(true);
+  expect(stats(n).total).toBe(310);
+  expect(parse([n])).toEqual([n]);
+});
+test("a brief overnight check is awake time, not the end of the night", () => {
+  const [n, ...rest] = phoneNights([
+    ...use(at(23, 22), at(23, 23)),
+    ...use(at(24, 3), at(24, 3, 2)),
+    ...use(at(24, 7), at(24, 8)),
+  ]);
+  expect(rest).toEqual([]);
+  expect(n.minutes.length).toBe(480);
+  expect(stats(n)).toMatchObject({ awake: 2, awakenings: 1, total: 478 });
+});
+test("phone nights skip an unseen start, a powered-off screen and a missing lock screen", () => {
+  expect(phoneNights([])).toEqual([]);
+  expect(phoneNights(use(at(24, 7), at(24, 8)))).toEqual([]);
+  // Shutting down ends use even without a screen-off event.
+  const off = phoneNights([
+    [at(23, 22), 15],
+    [at(23, 22), 18],
+    [at(23, 23), 26],
+    [at(24, 6), 27],
+    ...use(at(24, 7), at(24, 8)),
+  ]);
+  expect(off.map((n) => n.minutes.length)).toEqual([480]);
+  const unlockedPhone = phoneNights([
+    [at(23, 22), 15],
+    [at(23, 23), 16],
+    [at(24, 7), 15],
+  ]);
+  expect(unlockedPhone.map((n) => n.minutes.length)).toEqual([480]);
+});
+test("recordings replace phone estimates", () => {
+  const guess = (s: number, length: number) => ({
+    ...night(s, length),
+    sources: [phoneEstimate],
+  });
+  const only = merge([guess(start, 200), guess(start + 300 * 60, 240)]);
+  expect(only).toHaveLength(1);
+  expect(only[0].minutes.length).toBe(240);
+  expect(only[0].alternatives ?? only[0].naps).toBeUndefined();
+  // A shorter overlapping recording wins, in either order, without keeping the estimate.
+  const ring = { ...night(start + 3600, 300), sources: ["RingConn"] };
+  for (const ns of [
+    [guess(start, 480), ring],
+    [ring, guess(start, 480)],
+  ])
+    expect(merge(ns)).toEqual([ring]);
+  // So does a full night elsewhere on the date. A separate nap does not.
+  const later = { ...night(start + 500 * 60, 200), sources: ["RingConn"] };
+  expect(merge([guess(start, 480), later])).toEqual([later]);
+  const nap = night(start + 14 * 3600, 30);
+  expect(merge([guess(start, 480), nap])).toEqual([{ ...guess(start, 480), naps: [nap] }]);
+
+  const first = addEstimates([ring], [guess(start, 480), guess(start - day, 400)]);
+  expect(first.added.map((n) => n.start)).toEqual([start - day]);
+  expect(first.nights).toHaveLength(2);
+  const again = addEstimates(first.nights, [guess(start, 480), guess(start - day, 400)]);
+  expect(again.added).toEqual([]);
+  expect(again.nights).toBe(first.nights);
+});
+test("phone estimates stay out of scores and trends", () => {
+  const guess = { ...night(start, 200), sources: [phoneEstimate] };
+  const real = [night(start - day, 480), night(start - 2 * day, 480)];
+  const { score, count } = report(real);
+  expect(report([real[0], guess, real[1]])).toMatchObject({ score, count });
+  expect(trends([guess, ...real], 30)).toEqual(trends(real, 30));
+  expect(regularity([guess, ...real]).count).toBe(2);
+  expect(trends([guess], 30)).toMatchObject({ recent: [], metrics: [] });
 });
