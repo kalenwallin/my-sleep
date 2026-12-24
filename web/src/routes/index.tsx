@@ -1226,7 +1226,7 @@ function App() {
             {sample && <em>Sample data</em>}
             {busy && <small> Syncing…</small>}
           </h1>
-          {!trend && <NightPicker nights={ns} index={idx} select={select} />}
+          {!trend && <NightPicker nights={ns} index={idx} select={select} goal={goal} />}
         </div>
         {trend ? (
           <Trends ns={ns} goal={goal} />

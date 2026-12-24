@@ -19,6 +19,9 @@ import {
   timeOfDay,
   sleepRange,
   asleepColor,
+  asleepKey,
+  goalShare,
+  timeAsleep,
   colors,
   heartColor,
   chartIndex,
@@ -794,4 +797,16 @@ test("sleep range places time asleep in equal-width bands around 7–9 hours", (
   for (const m of [0, 301, 359]) expect(asleepColor(m)).toBe(heartColor);
   for (const m of [360, 419, 541]) expect(asleepColor(m)).toBe(colors[0]);
   for (const m of [420, 540]) expect(asleepColor(m)).toBe(colors[3]);
+});
+
+test("calendar bars show main sleep against the goal", () => {
+  const nap = { start: 200000, minutes: Array.from({ length: 30 }, () => ({ stage: 1 })) };
+  const minutes = [0, 1, 2, 3, 5, -1, 15].map((stage) => ({ stage }));
+  // Awake, missing and out-of-bed minutes don't count, and neither do naps.
+  expect(timeAsleep({ start: 100000, minutes, naps: [nap] } as Parameters<typeof wake>[0])).toBe(4);
+  expect([0, 240, 480, 600].map((m) => goalShare(m, 480))).toEqual([0, 50, 100, 100]);
+  // The key's hours sit on the edges where the color changes.
+  expect(asleepKey.map((k) => k.text)).toEqual(["7–9h", "6–7h or over 9h", "Under 6h"]);
+  const [good, off, low] = asleepKey.map((k) => k.color);
+  expect([420, 540, 360, 419, 541, 359].map(asleepColor)).toEqual([good, good, off, off, off, low]);
 });

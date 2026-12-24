@@ -1,11 +1,39 @@
-import { useEffect, useRef, useState } from "react";
-import { DayPicker } from "react-day-picker";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { DayButton, DayPicker, type DayButtonProps } from "react-day-picker";
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
-import { date, wake, type Night } from "../../mobile/src/sleep";
+import {
+  asleepColor,
+  asleepKey,
+  date,
+  duration,
+  goalShare,
+  timeAsleep,
+  wake,
+  type Night,
+} from "../../mobile/src/sleep";
 
-type Props = { nights: Night[]; index: number; select: (index: number) => void };
+type Props = { nights: Night[]; index: number; select: (index: number) => void; goal: number };
 
-export function NightPicker({ nights, index, select }: Props) {
+/** Minutes asleep by wake date, and the goal that fills a bar. */
+const Asleep = createContext({ minutes: new Map<string, number>(), goal: 480 });
+
+function Day({ children, ...props }: DayButtonProps) {
+  const { minutes, goal } = useContext(Asleep);
+  const asleep = minutes.get(props.day.date.toDateString());
+  return (
+    <DayButton {...props}>
+      {children}
+      {asleep !== undefined && (
+        <span className="sleep-bar">
+          <span style={{ width: goalShare(asleep, goal) + "%", background: asleepColor(asleep) }} />
+        </span>
+      )}
+    </DayButton>
+  );
+}
+const components = { DayButton: Day };
+
+export function NightPicker({ nights, index, select, goal }: Props) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const picker = useRef<HTMLDivElement>(null);
@@ -13,6 +41,15 @@ export function NightPicker({ nights, index, select }: Props) {
   // Use the same local wake-up day as the nightly report, including across DST.
   const dates = new Map(nights.map((night, i) => [wakeDate(night).toDateString(), i]));
   const selected = wakeDate(nights[index]);
+  const asleep = useMemo(
+    () => ({
+      minutes: new Map(
+        open ? nights.map((n) => [new Date(wake(n) * 1000).toDateString(), timeAsleep(n)]) : [],
+      ),
+      goal,
+    }),
+    [open, nights, goal],
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -64,24 +101,47 @@ export function NightPicker({ nights, index, select }: Props) {
         </button>
         {open && (
           <div className="calendar" role="dialog" aria-label="Choose a recorded night">
-            <DayPicker
-              mode="single"
-              required
-              autoFocus
-              navLayout="around"
-              selected={selected}
-              defaultMonth={selected}
-              startMonth={wakeDate(nights[nights.length - 1])}
-              endMonth={wakeDate(nights[0])}
-              disabled={(day) => !dates.has(day.toDateString())}
-              onSelect={(day) => {
-                const next = dates.get(day.toDateString());
-                if (next !== undefined) {
-                  select(next);
-                  close();
-                }
-              }}
-            />
+            <Asleep.Provider value={asleep}>
+              <DayPicker
+                mode="single"
+                components={components}
+                labels={{
+                  labelDayButton: (day) => {
+                    const m = asleep.minutes.get(day.toDateString());
+                    const label = day.toLocaleDateString("en-US", { dateStyle: "full" });
+                    return m === undefined ? label : label + ", " + duration(m) + " asleep";
+                  },
+                }}
+                required
+                autoFocus
+                navLayout="around"
+                selected={selected}
+                defaultMonth={selected}
+                startMonth={wakeDate(nights[nights.length - 1])}
+                endMonth={wakeDate(nights[0])}
+                disabled={(day) => !dates.has(day.toDateString())}
+                onSelect={(day) => {
+                  const next = dates.get(day.toDateString());
+                  if (next !== undefined) {
+                    select(next);
+                    close();
+                  }
+                }}
+              />
+            </Asleep.Provider>
+            <div className="calendar-foot">
+              <span>{date(nights[index])}</span>
+              <strong>{duration(timeAsleep(nights[index]))} asleep</strong>
+            </div>
+            <div className="calendar-key">
+              {asleepKey.map((k) => (
+                <span key={k.text}>
+                  <i style={{ background: k.color }} />
+                  {k.text}
+                </span>
+              ))}
+              <span>Full bar = {duration(goal)} goal</span>
+            </div>
           </div>
         )}
       </div>

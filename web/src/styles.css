@@ -265,6 +265,47 @@ button.active {
 }
 .calendar .rdp-day_button {
   width: 100%;
+  height: 42px;
+  flex-direction: column;
+  gap: 5px;
+}
+.sleep-bar {
+  width: calc(100% - 12px);
+  height: 4px;
+  border-radius: 2px;
+  background: #243e65;
+  overflow: hidden;
+}
+.sleep-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+}
+.calendar-foot {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--edge);
+}
+.calendar-foot span,
+.calendar-key {
+  color: var(--dim);
+}
+.calendar-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+.calendar-key i {
+  display: inline-block;
+  width: 10px;
+  height: 4px;
+  margin-right: 5px;
+  border-radius: 2px;
+  vertical-align: middle;
 }
 .calendar button:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.32;
@@ -276,7 +317,8 @@ button.active {
 }
 .calendar .rdp-selected button,
 .calendar .rdp-selected button:enabled:hover {
-  background: #2d60cb;
+  background: none;
+  box-shadow: inset 0 0 0 2px white;
   color: white;
 }
 .calendar button:focus-visible {

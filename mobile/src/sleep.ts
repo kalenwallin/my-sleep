@@ -43,6 +43,16 @@ export function asleepColor(minutes: number) {
   const h = Math.round(minutes) / 60;
   return h < 6 ? heartColor : h < 7 || h > 9 ? colors[0] : colors[3];
 }
+export const timeAsleep = (n: Session) => n.minutes.filter(isSleep).length;
+/** Fill of a night's calendar bar, from 0 to 100. A full bar means the goal was met. */
+export const goalShare = (minutes: number, goal: number) =>
+  Math.min(100, Math.max(0, (100 * minutes) / goal));
+/** What each calendar bar color means, matching asleepColor. */
+export const asleepKey = [
+  { color: colors[3], text: "7–9h" },
+  { color: colors[0], text: "6–7h or over 9h" },
+  { color: heartColor, text: "Under 6h" },
+];
 /** Hours that split the sleep range bar. The third band is the recommended 7–9 hours. */
 export const sleepLimits = [6, 7, 9];
 /** Where a night's time asleep falls on a bar of four equal-width bands. */

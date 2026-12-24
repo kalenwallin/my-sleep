@@ -86,6 +86,9 @@ import {
   order,
   duration,
   asleepColor,
+  asleepKey,
+  goalShare,
+  timeAsleep,
   sleepRange,
   sleepLimits,
   heartColor,
@@ -1495,10 +1498,12 @@ function NightPicker({
   nights,
   index,
   select,
+  goal,
 }: {
   nights: Night[];
   index: number;
   select: (index: number) => void;
+  goal: number;
 }) {
   const [open, setOpen] = useState(false);
   const selected = wakeDay(nights[index]);
@@ -1589,15 +1594,18 @@ function NightPicker({
                   if (!d) return <View key={k} style={css.day} />;
                   const night = dates.get(d.toDateString());
                   const on = d.toDateString() === selected.toDateString();
+                  const asleep = night === undefined ? undefined : timeAsleep(nights[night]);
                   return (
                     <Pressable
                       key={k}
                       accessibilityRole="button"
-                      accessibilityLabel={d.toLocaleDateString("en-US", {
-                        weekday: "long",
-                        month: "long",
-                        day: "numeric",
-                      })}
+                      accessibilityLabel={
+                        d.toLocaleDateString("en-US", {
+                          weekday: "long",
+                          month: "long",
+                          day: "numeric",
+                        }) + (asleep === undefined ? "" : ", " + duration(asleep) + " asleep")
+                      }
                       accessibilityState={{ disabled: night === undefined, selected: on }}
                       disabled={night === undefined}
                       onPress={() => {
@@ -1607,16 +1615,47 @@ function NightPicker({
                       style={({ pressed }) => [
                         css.day,
                         pressed && css.pressed,
-                        on && css.selected,
+                        on && css.selectedDay,
                         night === undefined && css.disabled,
                       ]}
                     >
                       <T medium={on}>{d.getDate()}</T>
+                      {asleep !== undefined && (
+                        <View style={css.sleepBar}>
+                          <View
+                            style={{
+                              width: `${goalShare(asleep, goal)}%`,
+                              height: 4,
+                              borderRadius: 2,
+                              backgroundColor: asleepColor(asleep),
+                            }}
+                          />
+                        </View>
+                      )}
                     </Pressable>
                   );
                 })}
               </View>
             ))}
+            <View style={css.calendarFoot}>
+              <T color={muted}>{date(nights[index])}</T>
+              <T bold>{duration(timeAsleep(nights[index]))} asleep</T>
+            </View>
+            <View style={css.calendarKey}>
+              {asleepKey.map((k) => (
+                <View key={k.text} style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                  <View
+                    style={{ width: 10, height: 4, borderRadius: 2, backgroundColor: k.color }}
+                  />
+                  <T size={12} color={muted}>
+                    {k.text}
+                  </T>
+                </View>
+              ))}
+              <T size={12} color={muted}>
+                Full bar = {duration(goal)} goal
+              </T>
+            </View>
           </View>
         </View>
       </Modal>
@@ -1972,7 +2011,7 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
           </>
         ) : (
           <>
-            <NightPicker nights={nights} index={idx} select={select} />
+            <NightPicker nights={nights} index={idx} select={select} goal={goal} />
             <NightView
               original={ordered[idx]}
               key={JSON.stringify([raw[idx].start, approvedIndex(raw[idx], approvals)])}
@@ -2109,9 +2148,32 @@ const css = StyleSheet.create({
   weekNight: { flex: 1, alignItems: "center", gap: 2, paddingVertical: 10, borderRadius: 10 },
   week: { flexDirection: "row", gap: 3 },
   weekday: { flex: 1, alignItems: "center", paddingVertical: 5 },
+  selectedDay: { borderWidth: 2, borderColor: white },
+  sleepBar: {
+    position: "absolute",
+    left: 7,
+    right: 7,
+    bottom: 6,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: "#243e65",
+    overflow: "hidden",
+  },
+  calendarFoot: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    marginTop: 8,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderColor: "#20395b",
+  },
+  calendarKey: { flexDirection: "row", flexWrap: "wrap", columnGap: 12, rowGap: 4, marginTop: 4 },
   day: {
     flex: 1,
-    height: 40,
+    height: 46,
+    paddingBottom: 8,
+    borderWidth: 2,
+    borderColor: "transparent",
     alignItems: "center",
     justifyContent: "center",
     borderRadius: 10,
