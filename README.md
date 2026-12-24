@@ -76,6 +76,14 @@ The estimate is the longest overnight stretch, from 3 to 14 hours, between putti
 
 A phone estimate has times but no stages. It isn't scored or counted in Trends. Any overlapping recording replaces it, and so does another recording of at least 3 hours on the same wake date. Android keeps usage events for only a few days, so the periodic background check also saves estimates to `estimates.json`. Estimates reach the Mac and website on the next sync, where the same rules apply. **Clear phone data** removes them and turns the feature off. The native code is in `mobile/modules/phone-usage`.
 
+### Add sleep from lock times
+
+On Android, tap **+ Add sleep** on a day's report to see when your phone was locked. Each time runs from putting the phone down to next unlocking it and is listed on the day you unlocked it. Pick one, adjust its start and end, choose **Nap** or **Sleep**, and add it. This needs Usage access, but not **Estimate missing nights**. **Data & goal** sets the shortest time to list, 15 minutes by default.
+
+Added sleep never changes a recording. A nap joins that day's naps and counts toward sleep debt. Sleep on a day that already has a recording becomes another recording, left out of Trends until you choose **Approve for Trends**. On a day with nothing else, it is the main sleep and counts in Trends; a nap on its own doesn't. Added sleep has no stages, so it isn't scored. Open it to edit its times or remove it. It syncs with your goal, edits and approvals.
+
+Android drops these events after a few days, so MySleep saves lock times of 5 minutes or longer for 60 days in `locks.json` on the phone, including during the background check. Only sleep you add leaves the phone. **Clear phone data** removes both.
+
 ## Privacy and calculations
 
 The Mac holds OAuth credentials, the phone token, a recording cache and a list of imported archives under `~/.config/mysleep/` with owner-only file permissions. Archives stay in Downloads. MySleep only reads them. The browser stores nights in Dexie / IndexedDB. Android stores nights in the app sandbox and the pairing token in SecureStore. Nights read from Health Connect stay on the phone; they don't reach the Mac or the website. The optional pairing action starts a separate HTTPS Tailscale Serve endpoint on port 8454 pointing to the token-protected phone service on loopback port 3015. Only the paired phone token or a short-lived code can request data. Pairing another phone replaces the token. Clear data on the Mac to remove its credentials, phone token, cache and current browser data. Archives already in Downloads stay skipped after clearing. Choose one manually to import it again. Clear the phone and any other browser copies separately. Remove app access at Withings to revoke provider authorization.

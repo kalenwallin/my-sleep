@@ -151,7 +151,8 @@ export function recordingOptions(original: Night, current: Night) {
   const options = recordings(current).map((night, i) => ({
     original: raw[i],
     night,
-    isNap: false,
+    // A nap you added can be the only sleep on its date.
+    isNap: isAddedNap(night),
     label: night.sources?.length || raw.length > 1 ? source(night, i) : "Main sleep",
   }));
   const naps = current.naps ?? [];
@@ -161,7 +162,11 @@ export function recordingOptions(original: Night, current: Night) {
       original: original.naps![i],
       night,
       isNap: true,
-      label: night.sources?.length ? name + " · " + source(night, i) : name,
+      label: isAddedNap(night)
+        ? name + " · Added"
+        : night.sources?.length
+          ? name + " · " + source(night, i)
+          : name,
     });
   });
   return options;
@@ -190,8 +195,14 @@ function combine(a: Session, b: Session): Session {
 }
 /** Source of a night guessed from when the phone was put down and picked up. */
 export const phoneEstimate = "Phone estimate";
-export const isEstimate = (n: Session) =>
-  n.sources?.length === 1 && n.sources[0] === phoneEstimate;
+export const isEstimate = (n: Session) => n.sources?.length === 1 && n.sources[0] === phoneEstimate;
+const addedSources = { nap: "Added nap", sleep: "Added sleep" };
+export const isAddedNap = (n: Session) => n.sources?.[0] === addedSources.nap;
+export const isAdded = (n: Session) => isAddedNap(n) || n.sources?.[0] === addedSources.sleep;
+/** Sleep taken from phone use has times but no stages or readings. */
+export const timesOnly = (n: Session) => isEstimate(n) || isAdded(n);
+/** Whether a night's main sleep can count in Trends and averages. */
+const counted = (n: Session) => !isEstimate(n) && !isAddedNap(n);
 // Keep one calendar entry per wake date, with separate, non-overlapping sessions.
 // Prefer the longest recording, breaking ties in favor of the latest import. Copies of the
 // same sleep are combined, including a copy cut short. Differing recordings of main sleep
@@ -250,20 +261,20 @@ export function merge(ns: Night[]): Night[] {
 }
 /** Android usage events: screen on and off, lock screen shown and hidden, shutdown and startup. */
 const usage = { on: 15, off: 16, locked: 17, unlocked: 18, shutdown: 26, startup: 27 };
+/** A time the phone stayed locked, in unix seconds. */
+export type Lock = { from: number; to: number };
 /**
- * Guess nights from [time in ms, event type] pairs, oldest first. Each is an overnight stretch
- * of 3 to 14 hours between putting the phone down and next unlocking it. Waking the screen
- * without unlocking doesn't end a stretch. Neither does one check of up to 3 minutes between
- * midnight and 6 AM with 90 minutes idle on each side; it counts as awake.
+ * Every stretch between putting the phone down and next unlocking it, from [time in ms, event
+ * type] pairs, oldest first. Waking the screen without unlocking doesn't end a stretch.
  */
-export function phoneNights(events: [number, number][]): Night[] {
+export function phoneLocks(events: [number, number][]): Lock[] {
   let screen = false,
     // Without any lock events the phone has no lock screen, so a lit screen means use.
     locked = events.some(([, type]) => type === usage.locked || type === usage.unlocked),
     using = false,
     // Unknown until the first use seen ends, so a stretch cut off by the oldest event is skipped.
     down: number | undefined;
-  const idle: { from: number; to: number }[] = [];
+  const idle: Lock[] = [];
   for (const [ms, type] of events) {
     if (type === usage.on) screen = true;
     else if (type === usage.locked) locked = true;
@@ -280,6 +291,15 @@ export function phoneNights(events: [number, number][]): Night[] {
       down = undefined;
     }
   }
+  return idle;
+}
+/**
+ * Guess nights from the same events. Each is an overnight stretch of 3 to 14 hours with the
+ * phone locked. One check of up to 3 minutes between midnight and 6 AM with 90 minutes idle on
+ * each side doesn't end a night; it counts as awake.
+ */
+export function phoneNights(events: [number, number][]): Night[] {
+  const idle = phoneLocks(events);
   const nights: { from: number; to: number; checks: [number, number][] }[] = [];
   for (const [i, { from, to }] of idle.entries()) {
     const last = nights.at(-1),
@@ -305,8 +325,67 @@ export function phoneNights(events: [number, number][]): Night[] {
     return [{ start: from, minutes, sources: [phoneEstimate] }];
   });
 }
-/** Add estimates for nights nothing recorded. `added` lists the ones that were new and kept. */
-export function addEstimates(nights: Night[], estimates: Night[]) {
+/** Combine saved lock times with newly read ones, dropping those that ended before `since`. */
+export function mergeLocks(saved: Lock[], found: Lock[], since: number) {
+  return [...new Map([...saved, ...found].map((l) => [l.from, l])).values()]
+    .filter((l) => l.to > since)
+    .sort((a, b) => a.from - b.from);
+}
+/** Lock times of at least `min` minutes that ended on this local date, as sessions to trim. */
+export function lockBlocks(locks: Lock[], on: Date, min: number): Session[] {
+  return locks
+    .filter(
+      ({ from, to }) =>
+        to - from >= Math.max(1, min) * 60 &&
+        to - from <= day &&
+        new Date(to * 1000).toDateString() === on.toDateString(),
+    )
+    .map(({ from, to }) => stretch(from, to));
+}
+const stretch = (start: number, end: number): Session => ({
+  start,
+  minutes: Array.from({ length: (end - start) / 60 }, () => ({ stage: 5 })),
+});
+export const overlaps = (a: Session, b: Session) => a.start < wake(b) && b.start < wake(a);
+/** Sleep added by hand, keyed by start. It lives with the settings, apart from recordings. */
+export type AddedSleep = { end: number; nap: boolean };
+/**
+ * Show added sleep alongside the recordings without changing any of them. An added nap joins
+ * its date's naps. Added sleep becomes another recording to approve, or the main sleep if its
+ * date has nothing else; the first one added that day stays first.
+ */
+export function withAdded(nights: Night[], { added, changed }: Settings): Night[] {
+  const list = Object.entries(added);
+  if (!list.length) return nights;
+  const when = (start: string) => changed["added:" + start] ?? 0;
+  list.sort(([a, x], [b, y]) => +x.nap - +y.nap || when(a) - when(b));
+  const byDate = new Map(nights.map((n) => [calendar(n), n]));
+  for (const [start, { end, nap }] of list) {
+    const session = { ...stretch(+start, end), sources: [addedSources[nap ? "nap" : "sleep"]] };
+    const key = calendar(session);
+    const n = byDate.get(key);
+    if (!n) byDate.set(key, session);
+    else if (nap)
+      byDate.set(key, {
+        ...n,
+        naps: [...(n.naps ?? []), session].sort((a, b) => a.start - b.start),
+      });
+    else byDate.set(key, { ...n, alternatives: [...(n.alternatives ?? []), session] });
+  }
+  return [...byDate.values()].sort((a, b) => b.start - a.start);
+}
+/**
+ * Add estimates for nights nothing recorded. `added` lists the ones that were new and kept.
+ * A date where you added sleep isn't missing, so it gets no new estimate.
+ */
+export function addEstimates(nights: Night[], found: Night[], byHand: Settings["added"] = {}) {
+  const saved = new Set(nights.map(calendar));
+  const taken = new Set(
+    Object.entries(byHand)
+      .filter(([, a]) => !a.nap)
+      .map(([start, a]) => calendar(stretch(+start, a.end))),
+  );
+  const estimates = found.filter((n) => saved.has(calendar(n)) || !taken.has(calendar(n)));
   const has = (ns: Night[], n: Night) =>
     ns.some((o) => isEstimate(o) && o.start === n.start && o.minutes.length === n.minutes.length);
   const merged = merge([...nights, ...estimates]);
@@ -462,7 +541,7 @@ export function report(nights: Night[], goal = 480) {
     s = stats(n);
   const past = nights
     .slice(1)
-    .filter((v) => !isEstimate(v) && calendar(n) - calendar(v) <= 30)
+    .filter((v) => counted(v) && calendar(n) - calendar(v) <= 30)
     .map(stats);
   const avg = (key: "total" | "efficiency" | "hr" | "rr" | "bed" | "snore") =>
     mean(past.map((v) => v[key]));
@@ -506,9 +585,12 @@ export const sleepGuide = {
   url: "https://www.nhlbi.nih.gov/health/sleep/how-much-sleep",
 };
 export type SleepGuide = typeof sleepGuide;
-/** Phone estimates are left out, so `recent` is empty when nothing else was recorded. */
+/**
+ * Phone estimates and days with only an added nap are left out, so `recent` is empty when
+ * nothing else was recorded.
+ */
 export function trends(all: Night[], days: number, goal = 480) {
-  const ns = all.filter((n) => !isEstimate(n));
+  const ns = all.filter(counted);
   const recent = ns.filter((n) => calendar(ns[0]) - calendar(n) < days).reverse();
   const rows = recent.map(stats);
   const averageSleep = mean(rows.map((r) => r.total));
@@ -690,10 +772,10 @@ export const riseColor = colors[0];
 /**
  * Main sleep on the seven wake dates ending with the first night, placed on one clock so
  * bedtimes, rise times and lengths line up. Days without a recording, including those with
- * only a phone estimate, stay as gaps. The first night must be a recording.
+ * only a phone estimate or an added nap, stay as gaps. The first night must be a recording.
  */
 export function regularity(all: Night[]) {
-  const ns = all.filter((n) => !isEstimate(n));
+  const ns = all.filter(counted);
   const last = calendar(ns[0]);
   const slots = Array.from({ length: 7 }, (_, i) => {
     const key = last - 6 + i;
@@ -1117,30 +1199,32 @@ export function editedNights(raw: Night[], edits: WakeEdits) {
   });
 }
 /**
- * The goal, time edits and approvals, shared by the phone, the Mac and the website.
- * `changed` holds when each setting last changed, keyed "goal", "edit:<recording start>"
- * or "approval:<wake day>". A stamp without a value is a removed edit. Settings saved before
+ * The goal, time edits, approvals and added sleep, shared by the phone, the Mac and the website.
+ * `changed` holds when each setting last changed, keyed "goal", "edit:<recording start>",
+ * "approval:<wake day>" or "added:<start>". A stamp without a value is a removed edit. Settings saved before
  * syncing existed have no stamp, so any stamped change beats them.
  */
 export type Settings = {
   goal?: number;
   edits: WakeEdits;
   approvals: Approvals;
+  added: Record<number, AddedSleep>;
   changed: Record<string, number>;
 };
-export const noSettings: Settings = { edits: {}, approvals: {}, changed: {} };
+export const noSettings: Settings = { edits: {}, approvals: {}, added: {}, changed: {} };
 function entries(s: Settings) {
   const all = new Map<string, unknown>();
   if (s.goal !== undefined) all.set("goal", s.goal);
   for (const [k, v] of Object.entries(s.edits)) all.set("edit:" + k, v);
   for (const [k, v] of Object.entries(s.approvals)) all.set("approval:" + k, v);
+  for (const [k, v] of Object.entries(s.added)) all.set("added:" + k, v);
   return all;
 }
 /** Keep the later change to each setting. Ties keep `base`. */
 export function mergeSettings(base: Settings, incoming: Settings): Settings {
   const a = entries(base),
     b = entries(incoming);
-  const out: Settings = { edits: {}, approvals: {}, changed: {} };
+  const out: Settings = { edits: {}, approvals: {}, added: {}, changed: {} };
   const keys = new Set([
     ...a.keys(),
     ...b.keys(),
@@ -1158,6 +1242,7 @@ export function mergeSettings(base: Settings, incoming: Settings): Settings {
     const [kind, id] = key.split(":");
     if (kind === "goal") out.goal = value as number;
     else if (kind === "edit") out.edits[+id] = value as WakeEdits[number];
+    else if (kind === "added") out.added[+id] = value as AddedSleep;
     else out.approvals[+id] = value as Approvals[number];
   }
   return out;
@@ -1168,7 +1253,7 @@ export function cleanSettings(data: unknown): Settings {
   const v = (data ?? {}) as Partial<Record<keyof Settings, unknown>>;
   const record = (x: unknown) =>
     x && typeof x === "object" && !Array.isArray(x) ? Object.entries(x) : [];
-  const out: Settings = { edits: {}, approvals: {}, changed: {} };
+  const out: Settings = { edits: {}, approvals: {}, added: {}, changed: {} };
   if (whole(v.goal) && v.goal >= 240 && v.goal <= 720) out.goal = v.goal;
   for (const [k, e] of record(v.edits)) {
     const range = e as SleepRange;
@@ -1180,8 +1265,14 @@ export function cleanSettings(data: unknown): Settings {
     if (whole(+k) && whole(choice?.start) && whole(choice?.fingerprint))
       out.approvals[+k] = { start: choice.start, fingerprint: choice.fingerprint };
   }
+  for (const [k, a] of record(v.added)) {
+    const { end, nap } = (a ?? {}) as AddedSleep;
+    const length = end - +k;
+    if (whole(+k) && +k > 0 && whole(end) && length > 0 && length <= day && length % 60 === 0)
+      out.added[+k] = { end, nap: nap === true };
+  }
   for (const [k, t] of record(v.changed))
-    if (/^(goal|(edit|approval):\d+)$/.test(k) && whole(t) && t > 0) out.changed[k] = t;
+    if (/^(goal|(edit|approval|added):\d+)$/.test(k) && whole(t) && t > 0) out.changed[k] = t;
   return out;
 }
 // A change made within the same millisecond as the last one still counts as newer.
@@ -1204,6 +1295,25 @@ export function changeEdit(s: Settings, start: number, range?: SleepRange, now =
 export function changeApproval(s: Settings, recording: Night, now = Date.now()) {
   const approvals = approveRecording(s.approvals, recording);
   return stamp(s, "approval:" + calendar(recording), { approvals }, now);
+}
+/** Forget the trim and approval of added sleep, so adding it again starts fresh. */
+function resetAdded(s: Settings, start: number, end: number, now: number) {
+  if (s.edits[start] !== undefined) s = changeEdit(s, start, undefined, now);
+  const key = calendar(stretch(start, end));
+  if (s.approvals[key]?.start !== start) return s;
+  const approvals = { ...s.approvals };
+  delete approvals[key];
+  return stamp(s, "approval:" + key, { approvals }, now);
+}
+/** Add sleep by hand. It is never approved for Trends on its own. */
+export function addSleep(s: Settings, start: number, sleep: AddedSleep, now = Date.now()) {
+  const added = { ...s.added, [start]: sleep };
+  return stamp(resetAdded(s, start, sleep.end, now), "added:" + start, { added }, now);
+}
+export function removeSleep(s: Settings, start: number, now = Date.now()) {
+  if (!s.added[start]) return s;
+  const { [start]: gone, ...added } = s.added;
+  return stamp(resetAdded(s, start, gone.end, now), "added:" + start, { added }, now);
 }
 export type WakeEditor = {
   original: Night;

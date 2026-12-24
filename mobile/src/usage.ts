@@ -1,6 +1,16 @@
 import { File, Paths } from "expo-file-system";
 import phone from "../modules/phone-usage";
-import { day, merge, parse, phoneNights, wake, type Night } from "./sleep";
+import {
+  day,
+  merge,
+  mergeLocks,
+  parse,
+  phoneLocks,
+  phoneNights,
+  wake,
+  type Lock,
+  type Night,
+} from "./sleep";
 
 /**
  * Estimates wait here until the app folds them into its saved nights. Android keeps usage
@@ -31,6 +41,33 @@ export async function readEstimates(): Promise<Night[]> {
   if (nights.length && text !== before) file.write(text);
   return nights;
 }
-export function clearEstimates() {
-  if (file.exists) file.delete();
+/** Lock times to add sleep from, kept because Android drops its events after a few days. */
+const lockFile = new File(Paths.document, "locks.json");
+/** The shortest lock time worth keeping, in minutes, and so the lowest limit you can choose. */
+export const shortestLock = 5;
+
+/** Read recent lock times, keeping those from the last 60 days on disk. */
+export async function readLocks(): Promise<Lock[]> {
+  let before = "",
+    saved: Lock[] = [];
+  try {
+    if (lockFile.exists) {
+      before = lockFile.textSync();
+      saved = JSON.parse(before);
+    }
+  } catch {
+    // A damaged file is replaced below.
+  }
+  if (!phone || !usageAccess()) return saved;
+  const now = Date.now();
+  const found = phoneLocks(await phone.events(now - 10 * day * 1000)).filter(
+    (l) => l.to - l.from >= shortestLock * 60,
+  );
+  const locks = mergeLocks(saved, found, now / 1000 - 60 * day);
+  const text = JSON.stringify(locks);
+  if (locks.length && text !== before) lockFile.write(text);
+  return locks;
+}
+export function clearPhoneUse() {
+  for (const f of [file, lockFile]) if (f.exists) f.delete();
 }

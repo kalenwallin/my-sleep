@@ -50,6 +50,13 @@ import {
   isEstimate,
   phoneEstimate,
   phoneNights,
+  phoneLocks,
+  mergeLocks,
+  lockBlocks,
+  withAdded,
+  addSleep,
+  removeSleep,
+  isAdded,
 } from "../mobile/src/sleep";
 import { download } from "../web/bridge";
 import { readArchive } from "../web/archive";
@@ -649,12 +656,20 @@ test("settings from another device are cleaned before they are used", () => {
       goal: 10,
       edits: { 5: 9, x: 3, 6: { start: 1 }, 7: { start: 1, end: 2, extra: true } },
       approvals: { 8: { start: 1, fingerprint: -4 }, 9: { start: "1", fingerprint: 2 } },
-      changed: { goal: 7, "edit:5": -1, "approval:8": 3, other: 4 },
+      added: {
+        60: { end: 660, nap: true, extra: 1 },
+        120: { end: 60, nap: true },
+        180: { end: 200, nap: false },
+        240: { end: 240 + day + 60, nap: false },
+        300: null,
+      },
+      changed: { goal: 7, "edit:5": -1, "approval:8": 3, "added:60": 5, other: 4 },
     }),
   ).toEqual({
     edits: { 5: 9, 7: { start: 1, end: 2 } },
     approvals: { 8: { start: 1, fingerprint: -4 } },
-    changed: { goal: 7, "approval:8": 3 },
+    added: { 60: { end: 660, nap: true } },
+    changed: { goal: 7, "approval:8": 3, "added:60": 5 },
   });
   expect(cleanSettings(null)).toEqual(noSettings);
   expect(cleanSettings([1])).toEqual(noSettings);
@@ -911,4 +926,84 @@ test("phone estimates stay out of scores and trends", () => {
   expect(trends([guess, ...real], 30)).toEqual(trends(real, 30));
   expect(regularity([guess, ...real]).count).toBe(2);
   expect(trends([guess], 30)).toMatchObject({ recent: [], metrics: [] });
+});
+
+test("lock times are listed by unlock day and minimum length", () => {
+  const locks = phoneLocks([
+    ...use(at(23, 21), at(23, 23)),
+    ...use(at(24, 7), at(24, 14)),
+    // Waking the screen without unlocking doesn't end a lock.
+    ...glance(at(24, 15)),
+    ...use(at(24, 16), at(24, 17)),
+    ...use(at(24, 17, 15), at(24, 18)),
+    ...use(at(24, 18, 14), at(24, 19)),
+  ]);
+  const list = (d: number, min: number) =>
+    lockBlocks(locks, new Date(at(d, 12)), min).map((b) => [b.start * 1000, wake(b) * 1000]);
+  const night = [at(23, 23), at(24, 7)],
+    nap = [at(24, 14), at(24, 16)],
+    quarter = [at(24, 17), at(24, 17, 15)];
+  expect(list(24, 15)).toEqual([night, nap, quarter]);
+  expect(list(24, 10)).toHaveLength(4);
+  expect(list(24, 60)).toEqual([night, nap]);
+  expect(list(23, 15)).toEqual([]);
+  // Saved lock times survive once Android drops their events, without duplicates.
+  expect(mergeLocks(locks, locks.slice(2), 0)).toEqual(locks);
+  expect(mergeLocks(locks, [], at(24, 12) / 1000)).toEqual(locks.slice(1));
+});
+test("added sleep joins a recorded day without replacing or being approved", () => {
+  const mat = { ...night(start, 420), sources: ["Sleep Pad"], naps: [night(start + 9 * 3600, 20)] };
+  const raw = [mat, night(start - day, 480)];
+  const from = start + 14 * 3600;
+  // Longer than the recording, and still not the main sleep.
+  const s = addSleep(noSettings, from, { end: from + 500 * 60, nap: false }, 1000);
+  const [n] = withAdded(raw, s);
+  expect(n).toMatchObject(mat);
+  expect(n.alternatives).toHaveLength(1);
+  expect(isAdded(n.alternatives![0])).toBe(true);
+  expect(raw[0]).toBe(mat);
+  expect(approvedNights(withAdded(raw, s), s.approvals)[0].start).toBe(start);
+  const { metrics, groups } = trends(withAdded(raw, s), 30);
+  expect({ metrics, groups }).toEqual(
+    (({ metrics, groups }) => ({ metrics, groups }))(trends(raw, 30)),
+  );
+
+  // Approving it works like any other recording. Removing and adding it again starts over.
+  const approved = changeApproval(s, n.alternatives![0], 2000);
+  expect(approvedNights(withAdded(raw, approved), approved.approvals)[0].start).toBe(from);
+  const trimmed = changeEdit(approved, from, { start: from + 60, end: from + 6000 }, 2500);
+  const removed = removeSleep(trimmed, from, 3000);
+  expect(withAdded(raw, removed)).toBe(raw);
+  expect(removed).toMatchObject({ added: {}, approvals: {}, edits: {} });
+  // The removal reaches a device that still has it.
+  expect(mergeSettings(trimmed, removed)).toEqual(removed);
+  expect(mergeSettings(removed, s).added).toEqual({});
+});
+test("added naps join the day's naps, and the only sleep on a day leads it", () => {
+  const raw = [night(start, 420)];
+  const nap = start + 14 * 3600;
+  const s = addSleep(noSettings, nap, { end: nap + 7200, nap: true }, 1000);
+  const [n] = withAdded(raw, s);
+  expect(n.alternatives).toBeUndefined();
+  expect(stats(n).napMinutes).toBe(120);
+  expect(recordingOptions(n, n).map((o) => [o.label, o.isNap])).toEqual([
+    ["Main sleep", false],
+    ["Nap · Added", true],
+  ]);
+  // A nap alone is still a nap, so it stays out of Trends.
+  const alone = withAdded([], s);
+  expect(recordingOptions(alone[0], alone[0])[0].isNap).toBe(true);
+  expect(trends(alone, 30).recent).toEqual([]);
+  // Sleep added to an empty day leads it. The first one added stays first.
+  const later = addSleep(s, nap + 4 * 3600, { end: nap + 5 * 3600, nap: false }, 2000);
+  const both = addSleep(later, nap - 4 * 3600, { end: nap - 3600, nap: false }, 3000);
+  const [empty] = withAdded([], both);
+  expect(empty.start).toBe(nap + 4 * 3600);
+  expect([empty.alternatives?.length, empty.naps?.length]).toEqual([1, 1]);
+  expect(trends([empty], 30).recent).toHaveLength(1);
+  // A phone estimate that turns up later doesn't take its place, but one already saved stays.
+  const guess = { ...night(start, 420), sources: [phoneEstimate] };
+  expect(addEstimates([], [guess], both.added).nights).toEqual([]);
+  expect(addEstimates([], [guess], s.added).nights).toEqual([guess]);
+  expect(withAdded([guess], both)[0]).toMatchObject(guess);
 });

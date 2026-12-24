@@ -87,6 +87,10 @@ import {
   snapTrim,
   type SleepRange,
   isEstimate,
+  isAdded,
+  timesOnly,
+  withAdded,
+  removeSleep,
 } from "../../../mobile/src/sleep";
 export const Route = createFileRoute("/")({ component: App, ssr: false });
 const db = new Dexie("MySleep");
@@ -338,7 +342,7 @@ function SleepEditor({
     return (
       <>
         <h3>
-          <Layers /> {isEstimate(original) ? "Sleep times" : "Sleep stages"}{" "}
+          <Layers /> {timesOnly(original) ? "Sleep times" : "Sleep stages"}{" "}
           <small>Hover for a stage, click or drag for one minute</small>
           {full > 1 && (
             <button
@@ -368,7 +372,7 @@ function SleepEditor({
   return (
     <div className="end-editor">
       <h3>
-        <Layers /> {isEstimate(original) ? "Sleep times" : "Sleep stages"}{" "}
+        <Layers /> {timesOnly(original) ? "Sleep times" : "Sleep stages"}{" "}
         <b>
           {clock(draft.start)} – {clock(end)}
         </b>
@@ -507,8 +511,10 @@ function Last({
   change,
   approved,
   approve,
+  remove,
 }: WakeEditor & {
   approved: boolean;
+  remove: (start: number) => void;
   approve: (recording: Night) => void;
   ns: Night[];
   goal: number;
@@ -517,7 +523,7 @@ function Last({
     [selection, setPick] = useState(0),
     pick = selection < options.length ? selection : 0,
     selected = options[pick];
-  const View = isEstimate(selected.night) ? EstimateReport : Report;
+  const View = timesOnly(selected.night) ? EstimateReport : Report;
   return (
     <>
       {options.length > 1 && (
@@ -527,6 +533,7 @@ function Last({
           </span>
           {!!original.alternatives?.length &&
             !selected.isNap &&
+            !isEstimate(selected.night) &&
             (approved && pick === 0 ? (
               <strong>✓ Approved for Trends</strong>
             ) : (
@@ -545,7 +552,7 @@ function Last({
               >
                 <b>
                   {label}
-                  {i === 0 && (!approved || pick !== 0) && (
+                  {i === 0 && !isEstimate(o) && (!approved || pick !== 0) && (
                     <small>{approved ? "✓ Approved" : "In Trends"}</small>
                   )}
                 </b>
@@ -560,6 +567,7 @@ function Last({
       <View
         original={selected.original}
         change={change}
+        remove={remove}
         key={pick}
         isNap={selected.isNap}
         ns={[selected.night, ...ns.slice(1)]}
@@ -568,30 +576,50 @@ function Last({
     </>
   );
 }
-type ReportProps = WakeEditor & { isNap: boolean; ns: Night[]; goal: number };
-/** A night guessed from phone use has only times, so there is nothing to score or chart. */
-function EstimateReport({ ns: [n], original, change }: ReportProps) {
+type ReportProps = WakeEditor & {
+  isNap: boolean;
+  ns: Night[];
+  goal: number;
+  remove: (start: number) => void;
+};
+/** Sleep taken from phone use has only times, so there is nothing to score or chart. */
+function EstimateReport({ ns: [n], original, change, remove, isNap }: ReportProps) {
+  const added = isAdded(n);
   const s = stats(n);
   return (
     <div className="layout">
       <article className="score">
         <h3>
-          <Moon /> Phone estimate
+          {isNap ? <Sun /> : <Moon />}{" "}
+          {!added ? "Phone estimate" : isNap ? "Added nap" : "Added sleep"}
         </h3>
         <div className="summary">
           <div>
             <small>Time asleep</small>
-            <h2 style={{ color: asleepColor(s.total) }}>{duration(s.total)}</h2>
+            <h2 style={isNap ? undefined : { color: asleepColor(s.total) }}>{duration(s.total)}</h2>
             <small>
               {clock(n.start)} – {clock(wake(n))}
             </small>
           </div>
         </div>
-        <SleepRangeBar minutes={s.total} />
+        {!added && <SleepRangeBar minutes={s.total} />}
         <small>
-          Based on when you put your phone down and next unlocked it. It isn’t scored or counted in
-          Trends. A recording of this night replaces it.
+          {added
+            ? "You added this from a time your phone was locked. It has no stages, so it isn’t scored."
+            : "Based on when you put your phone down and next unlocked it. It isn’t scored or counted in Trends. A recording of this night replaces it."}
         </small>
+        {added && (
+          <div className="actions">
+            <button
+              onClick={() => {
+                if (confirm(`Remove this added ${isNap ? "nap" : "sleep"}?`))
+                  remove(original.start);
+              }}
+            >
+              Remove
+            </button>
+          </div>
+        )}
       </article>
       <article className="stages">
         <SleepEditor key={wake(n)} original={original} change={change} current={n}>
@@ -1222,7 +1250,8 @@ function App() {
     return () => document.removeEventListener("visibilitychange", check);
   }, []);
   const sample = raw === samples;
-  const ordered = approvedNights(raw, approvals);
+  const nights = withAdded(raw, settings);
+  const ordered = approvedNights(nights, approvals);
   const ns = editedNights(ordered, edits);
   function change(start: number, range?: SleepRange) {
     adjust(changeEdit(settings, start, range));
@@ -1285,9 +1314,10 @@ function App() {
           <Last
             original={ordered[idx]}
             change={change}
-            key={JSON.stringify([raw[idx].start, approvedIndex(raw[idx], approvals)])}
-            approved={approvedIndex(raw[idx], approvals) >= 0}
+            key={JSON.stringify([nights[idx].start, approvedIndex(nights[idx], approvals)])}
+            approved={approvedIndex(nights[idx], approvals) >= 0}
             approve={(recording) => adjust(changeApproval(settings, recording))}
+            remove={(start) => adjust(removeSleep(settings, start))}
             ns={ns.slice(idx)}
             goal={goal}
           />

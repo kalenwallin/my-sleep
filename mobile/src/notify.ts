@@ -2,7 +2,7 @@ import * as BackgroundTask from "expo-background-task";
 import * as Notifications from "expo-notifications";
 import * as TaskManager from "expo-task-manager";
 import { directSync, incoming } from "./inbox";
-import { readEstimates } from "./usage";
+import { readEstimates, readLocks } from "./usage";
 import { exchange, savedSync, store } from "./mac";
 import {
   duration,
@@ -34,8 +34,9 @@ const recorded = (ns: Night[]) => ns.filter((n) => !isEstimate(n));
 /** The newest wake time among these recordings, or 0 when there are none. */
 const newest = (ns: Night[]) => Math.max(0, ...recorded(ns).map(wake));
 
-/** Save phone estimates before Android drops the events. The app adds them when it opens. */
-async function keepEstimates() {
+/** Save lock times and estimates before Android drops the events. The app reads them later. */
+async function keepPhoneUse() {
+  await readLocks();
   if (store.exists && JSON.parse(await store.text()).phone) await readEstimates();
 }
 
@@ -90,8 +91,8 @@ export async function checkForNewNight() {
 }
 
 TaskManager.defineTask(task, async () => {
-  // An estimate that can't be read shouldn't stop the check, which needs the network.
-  await keepEstimates().catch(() => {});
+  // Phone use that can't be read shouldn't stop the check, which needs the network.
+  await keepPhoneUse().catch(() => {});
   try {
     await checkForNewNight();
     return BackgroundTask.BackgroundTaskResult.Success;
@@ -100,7 +101,7 @@ TaskManager.defineTask(task, async () => {
   }
 });
 
-/** Start the periodic check. Phone estimates use it without a paired Mac or notifications. */
+/** Start the periodic check. Phone use is saved by it without a paired Mac or notifications. */
 export async function startChecks() {
   if (!(await TaskManager.isTaskRegisteredAsync(task)))
     await BackgroundTask.registerTaskAsync(task, { minimumInterval: 15 });

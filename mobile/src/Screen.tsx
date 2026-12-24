@@ -8,10 +8,12 @@ import {
   memo,
   useEffect,
   useEffectEvent,
+  useMemo,
   useRef,
   useState,
   createContext,
   useContext,
+  type ComponentRef,
   type ReactNode,
 } from "react";
 import {
@@ -28,7 +30,7 @@ import {
   TextInput,
   Alert,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import { File } from "expo-file-system";
 import * as Picker from "expo-document-picker";
@@ -37,7 +39,14 @@ import Svg, { Path, Rect, Circle, Line } from "react-native-svg";
 import { exchange, host, macRequest, savedSync, store } from "./mac";
 import { directSync, incoming } from "./inbox";
 import { enableNotifications, startChecks } from "./notify";
-import { clearEstimates, openUsageSettings, readEstimates, usageAccess } from "./usage";
+import {
+  clearPhoneUse,
+  openUsageSettings,
+  readEstimates,
+  readLocks,
+  shortestLock,
+  usageAccess,
+} from "./usage";
 import { connectHealth, openHealthSettings, readHealth } from "./health";
 import {
   type Night,
@@ -52,6 +61,15 @@ import {
   approvedIndex,
   addEstimates,
   isEstimate,
+  isAdded,
+  timesOnly,
+  withAdded,
+  addSleep,
+  removeSleep,
+  lockBlocks,
+  overlaps,
+  type AddedSleep,
+  type Lock,
   type WakeEdits,
   type WakeEditor,
   editedNights,
@@ -122,6 +140,8 @@ type Data = {
   health: Synced;
   /** Whether to estimate missing nights from phone use. */
   phone: boolean;
+  /** Shortest lock time offered when adding sleep, in minutes. */
+  minLock: number;
   /** Nights the Mac may not have yet, from Health Connect, a file or phone use. */
   pending: Night[];
 };
@@ -133,6 +153,7 @@ const empty: Data = {
   synced: null,
   health: null,
   phone: false,
+  minLock: 15,
   pending: [],
 };
 type MacPath = "sleep" | "pad-nights";
@@ -150,6 +171,10 @@ const State = createContext({
   /** Whether Android lets MySleep read phone use. */
   phoneAccess: false,
   togglePhone: (_on: boolean) => {},
+  minLock: 15,
+  setMinLock: (_minutes: number) => {},
+  addByHand: (_start: number, _sleep: AddedSleep) => {},
+  removeByHand: (_start: number) => {},
   /** Why the last automatic Mac sync failed, or "" after a successful one. */
   problem: "",
   /** Why the last automatic Health Connect read failed, or "" after a successful one. */
@@ -199,6 +224,7 @@ export function Provider({ children }: { children: ReactNode }) {
           synced: v.synced ?? (paired ? 0 : null),
           health: v.health ?? null,
           phone: v.phone ?? false,
+          minLock: v.minLock ?? empty.minLock,
           pending,
         };
         setData(latest.current);
@@ -311,7 +337,7 @@ export function Provider({ children }: { children: ReactNode }) {
     // It may have been turned off or cleared during the read.
     if (!latest.current.phone) return;
     const { nights, pending } = latest.current;
-    const next = addEstimates(real(nights), found);
+    const next = addEstimates(real(nights), found, latest.current.settings.added);
     if (next.added.length)
       save({ nights: next.nights, pending: merge([...pending, ...next.added]) });
   });
@@ -351,18 +377,29 @@ export function Provider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (paired) void enableNotifications().catch(() => {});
   }, [paired]);
-  const estimating = ready && data.phone && phoneAccess;
+  // The check also saves lock times, so they stay available for adding sleep later.
+  const readable = ready && phoneAccess;
   useEffect(() => {
-    if (!estimating) return;
-    void startChecks().catch(() => {});
-    void pullPhone().catch(() => {});
+    if (readable) void startChecks().catch(() => {});
+  }, [readable]);
+  const estimating = readable && data.phone;
+  useEffect(() => {
+    if (estimating) void pullPhone().catch(() => {});
   }, [estimating]);
+  // Without added sleep this is the saved list itself, which marks sample data.
+  const nights = useMemo(
+    () =>
+      Object.keys(data.settings.added).length
+        ? withAdded(real(data.nights), data.settings)
+        : data.nights,
+    [data.nights, data.settings],
+  );
   if (!ready) return null;
   const { settings } = data;
   return (
     <State.Provider
       value={{
-        nights: data.nights,
+        nights,
         edits: settings.edits,
         approvals: settings.approvals,
         goal: settings.goal ?? 480,
@@ -382,6 +419,16 @@ export function Provider({ children }: { children: ReactNode }) {
           setPhoneAccess(allowed);
           if (on && !allowed) openUsageSettings();
         },
+        minLock: data.minLock,
+        setMinLock(minutes) {
+          save({ minLock: minutes });
+        },
+        addByHand(start, sleep) {
+          adjust(addSleep(latest.current.settings, start, sleep));
+        },
+        removeByHand(start) {
+          adjust(removeSleep(latest.current.settings, start));
+        },
         problem,
         healthProblem,
         approve(recording) {
@@ -395,10 +442,11 @@ export function Provider({ children }: { children: ReactNode }) {
         },
         clear() {
           for (const f of incoming()) f.delete();
-          clearEstimates();
+          clearPhoneUse();
           const { goal, changed } = latest.current.settings;
           save({
             ...empty,
+            minLock: latest.current.minLock,
             settings: {
               ...noSettings,
               goal,
@@ -446,7 +494,9 @@ function B({
   press,
   on = false,
   disabled = false,
+  accessibilityLabel,
 }: {
+  accessibilityLabel?: string;
   label: string;
   press: () => void;
   on?: boolean;
@@ -455,6 +505,7 @@ function B({
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
       accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={press}
@@ -856,7 +907,7 @@ function SleepEditor({
       <>
         <Row>
           <T size={18} bold>
-            {isEstimate(original) ? "Sleep times" : "Sleep stages"}
+            {timesOnly(original) ? "Sleep times" : "Sleep stages"}
           </T>
           {full > 1 && (
             <B
@@ -875,7 +926,7 @@ function SleepEditor({
     <>
       <View style={[css.row, { flexWrap: "wrap" }]}>
         <T bold size={18}>
-          {isEstimate(original) ? "Sleep times" : "Sleep stages"}
+          {timesOnly(original) ? "Sleep times" : "Sleep stages"}
         </T>
         <T color={colors[3]} bold>
           {clock(draft.start)} – {clock(end)}
@@ -984,14 +1035,24 @@ function SleepEditor({
     </>
   );
 }
-function NightView({ ns, goal, original }: { ns: Night[]; goal: number; original: Night }) {
+function NightView({
+  ns,
+  goal,
+  original,
+  children,
+}: {
+  ns: Night[];
+  goal: number;
+  original: Night;
+  children: ReactNode;
+}) {
   const { approvals, approve } = useContext(State);
   const approved = approvedIndex(original, approvals) === 0;
   const options = recordingOptions(original, ns[0]),
     [selection, setPick] = useState(0),
     pick = selection < options.length ? selection : 0,
     selected = options[pick];
-  const Report = isEstimate(selected.night) ? EstimateReport : NightReport;
+  const Report = timesOnly(selected.night) ? EstimateReport : NightReport;
   return (
     <>
       {options.length > 1 && (
@@ -1002,6 +1063,7 @@ function NightView({ ns, goal, original }: { ns: Night[]; goal: number; original
             </T>
             {!!original.alternatives?.length &&
               !selected.isNap &&
+              !isEstimate(selected.night) &&
               (approved && pick === 0 ? (
                 <T medium color={colors[3]} size={13}>
                   ✓ Approved for Trends
@@ -1035,7 +1097,7 @@ function NightView({ ns, goal, original }: { ns: Night[]; goal: number; original
                   <View style={{ flex: 1 }}>
                     <T bold>{label}</T>
                   </View>
-                  {i === 0 && (!approved || pick !== 0) && (
+                  {i === 0 && !isEstimate(o) && (!approved || pick !== 0) && (
                     <T size={12} color={pick === 0 ? white : colors[3]}>
                       {approved ? "✓ Approved" : "In Trends"}
                     </T>
@@ -1055,7 +1117,9 @@ function NightView({ ns, goal, original }: { ns: Night[]; goal: number; original
         isNap={selected.isNap}
         ns={[selected.night, ...ns.slice(1)]}
         goal={goal}
-      />
+      >
+        {children}
+      </Report>
     </>
   );
 }
@@ -1267,27 +1331,48 @@ type ReportProps = {
   ns: Night[];
   goal: number;
   original: Night;
+  /** Shown under the summary card. */
+  children: ReactNode;
 };
-/** A night guessed from phone use has only times, so there is nothing to score or chart. */
-function EstimateReport({ ns: [n], original }: ReportProps) {
-  const { change } = useContext(State);
+/** Sleep taken from phone use has only times, so there is nothing to score or chart. */
+function EstimateReport({ ns: [n], original, isNap, children }: ReportProps) {
+  const { change, removeByHand } = useContext(State);
+  const added = isAdded(n);
+  const kind = isNap ? "nap" : "sleep";
   const s = stats(n);
   return (
     <>
       <Card>
-        <T color={muted}>Phone estimate · Time asleep</T>
-        <T size={30} bold color={asleepColor(s.total)}>
+        <T color={muted}>{added ? "Added " + kind : "Phone estimate"} · Time asleep</T>
+        <T size={30} bold color={isNap ? undefined : asleepColor(s.total)}>
           {duration(s.total)}
         </T>
         <T>
           {clock(n.start)} – {clock(wake(n))}
         </T>
         <T color={muted}>
-          Based on when you put your phone down and next unlocked it. It isn’t scored or counted in
-          Trends. A recording of this night replaces it.
+          {added
+            ? "You added this from a time your phone was locked. It has no stages, so it isn’t scored."
+            : "Based on when you put your phone down and next unlocked it. It isn’t scored or counted in Trends. A recording of this night replaces it."}
         </T>
-        <SleepRangeBar minutes={s.total} />
+        {!added && <SleepRangeBar minutes={s.total} />}
+        {added && (
+          <B
+            label={"Remove added " + kind}
+            press={() =>
+              Alert.alert(`Remove this added ${kind}?`, "Your recordings aren’t affected.", [
+                { text: "Cancel", style: "cancel" },
+                {
+                  text: "Remove",
+                  style: "destructive",
+                  onPress: () => removeByHand(original.start),
+                },
+              ])
+            }
+          />
+        )}
       </Card>
+      {children}
       <Card>
         <SleepEditor key={wake(n)} original={original} change={change} current={n}>
           <StageTimeline night={n} />
@@ -1306,7 +1391,7 @@ function EstimateReport({ ns: [n], original }: ReportProps) {
     </>
   );
 }
-function NightReport({ ns, goal, original, isNap }: ReportProps) {
+function NightReport({ ns, goal, original, isNap, children }: ReportProps) {
   const { s, score, parts, avg, count } = report(ns, goal),
     n = ns[0],
     a = n.minutes;
@@ -1374,6 +1459,7 @@ function NightReport({ ns, goal, original, isNap }: ReportProps) {
           </>
         )}
       </Card>
+      {children}
       <Card>
         <SleepEditor key={wake(n)} original={original} change={change} current={n}>
           <StageTimeline night={n} />
@@ -1557,6 +1643,7 @@ function NightReport({ ns, goal, original, isNap }: ReportProps) {
 const icons = {
   calendar:
     "M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM8 2v4M16 2v4M3 10h18M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01M16 18h.01",
+  close: "M18 6 6 18M6 6l12 12",
   left: "m15 18-6-6 6-6",
   right: "m9 18 6-6-6-6",
   down: "m6 9 6 6 6-6",
@@ -1746,6 +1833,271 @@ function NightPicker({
     </View>
   );
 }
+/** One end of the time to add. Tap to move five minutes, or hold to keep going. */
+function TimeStep({
+  label,
+  time,
+  move,
+}: {
+  label: string;
+  time: number;
+  move: (minutes: number) => void;
+}) {
+  const timer = useRef<ReturnType<typeof setInterval>>(undefined);
+  const stop = () => clearInterval(timer.current);
+  useEffect(() => stop, []);
+  const step = (by: number) => (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${label} 5 minutes ${by < 0 ? "earlier" : "later"}`}
+      onPress={() => move(by)}
+      onLongPress={() => {
+        stop();
+        timer.current = setInterval(() => move(by), 120);
+      }}
+      delayLongPress={350}
+      onPressOut={stop}
+      style={({ pressed }) => [css.timeStep, pressed && css.pressed]}
+    >
+      <T size={20} color={blue}>
+        {by < 0 ? "−" : "+"}
+      </T>
+    </Pressable>
+  );
+  return (
+    <View style={{ flex: 1, gap: 5 }}>
+      <T color={muted}>{label}</T>
+      <View style={css.time}>
+        {step(-5)}
+        <T medium>{clock(time)}</T>
+        {step(5)}
+      </View>
+    </View>
+  );
+}
+/** Add a nap or sleep from a time the phone was locked. Recordings are never changed. */
+function AddSleep({
+  shown,
+  recorded,
+  added,
+}: {
+  /** The day to open on. */
+  shown: Date;
+  recorded: Night[];
+  added: (start: number) => void;
+}) {
+  const { minLock, phoneAccess, addByHand } = useContext(State);
+  const insets = useSafeAreaInsets();
+  const [open, setOpen] = useState(false),
+    [on, setOn] = useState(shown),
+    [locks, setLocks] = useState<Lock[] | null>(null),
+    [nap, setNap] = useState(true),
+    [range, setRange] = useState<{ block: number; start: number; end: number } | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    readLocks()
+      .catch(() => [])
+      .then((found) => {
+        if (active) setLocks(found);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, phoneAccess]);
+  const sessions = recorded.flatMap((n) => [n, ...(n.alternatives ?? []), ...(n.naps ?? [])]);
+  const blocks = lockBlocks(locks ?? [], on, minLock).filter(
+    (b) => !sessions.some((s) => isAdded(s) && overlaps(s, b)),
+  );
+  const known = (b: Night) => sessions.some((s) => overlaps(s, b));
+  // Start on the longest time nothing recorded, which is the likeliest one to add.
+  const longest = (list: Night[]) =>
+    list.reduce<Night | undefined>(
+      (a, b) => (a && a.minutes.length >= b.minutes.length ? a : b),
+      undefined,
+    );
+  const block =
+    blocks.find((b) => b.start === range?.block) ??
+    longest(blocks.filter((b) => !known(b))) ??
+    longest(blocks);
+  const { start, end } =
+    block && range?.block === block.start
+      ? range
+      : { start: block?.start ?? 0, end: block ? wake(block) : 0 };
+  const move = (side: TrimSide, minutes: number) => {
+    if (!block) return;
+    setRange((r) => {
+      const now = r?.block === block.start ? r : { block: block.start, start, end };
+      const to = now[side] + minutes * 60;
+      return side === "start"
+        ? { ...now, start: Math.min(now.end - 60, Math.max(block.start, to)) }
+        : { ...now, end: Math.max(now.start + 60, Math.min(wake(block), to)) };
+    });
+  };
+  const shift = (days: number) => {
+    setOn(new Date(on.getFullYear(), on.getMonth(), on.getDate() + days));
+    setRange(null);
+  };
+  const today = on.toDateString() === new Date().toDateString();
+  const first = locks?.length ? new Date(locks[0].to * 1000).setHours(0, 0, 0, 0) : Infinity;
+  const name = on.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+  const arrow = (label: string, d: string, disabled: boolean, press: () => void) => (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={press}
+      style={({ pressed }) => [css.step, pressed && css.pressed, disabled && css.disabled]}
+    >
+      <Icon d={d} />
+    </Pressable>
+  );
+  return (
+    <>
+      <B
+        label="+ Add sleep"
+        press={() => {
+          setOn(shown);
+          setRange(null);
+          setNap(true);
+          setOpen(true);
+        }}
+      />
+      <Modal
+        visible={open}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        navigationBarTranslucent
+        onRequestClose={() => setOpen(false)}
+      >
+        <View style={[css.sheetOverlay, { paddingTop: insets.top + 8 }]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close add sleep"
+            style={StyleSheet.absoluteFill}
+            onPress={() => setOpen(false)}
+          />
+          <View style={[css.sheet, { paddingBottom: 16 + insets.bottom }]} accessibilityViewIsModal>
+            <Row>
+              <T size={18} bold>
+                Add sleep
+              </T>
+              {arrow("Close", icons.close, false, () => setOpen(false))}
+            </Row>
+            {!phoneAccess ? (
+              <>
+                <T color={muted}>
+                  MySleep needs Usage access to see when your phone was locked. It reads screen and
+                  lock times, not which apps you use.
+                </T>
+                <B label="Open Usage access" on press={openUsageSettings} />
+              </>
+            ) : (
+              <>
+                <View style={css.switch}>
+                  {arrow("Earlier day", icons.left, on.getTime() < first + day * 1000, () =>
+                    shift(-1),
+                  )}
+                  <View style={{ flex: 1, alignItems: "center" }}>
+                    <T bold size={16}>
+                      {today ? "Today, " + name.split(", ")[1] : name}
+                    </T>
+                  </View>
+                  {arrow("Later day", icons.right, today, () => shift(1))}
+                </View>
+                {!block ? (
+                  <T color={muted}>
+                    {locks === null
+                      ? "Reading lock times…"
+                      : `No lock times of ${duration(minLock)} or longer to add on this day. Change the shortest time in Data & goal.`}
+                  </T>
+                ) : (
+                  <>
+                    <T size={12} color={muted}>
+                      Times your phone was locked, by the day you unlocked it
+                    </T>
+                    <ScrollView
+                      key={on.toDateString()}
+                      style={css.blocks}
+                      contentContainerStyle={{ padding: 5, gap: 4 }}
+                      contentOffset={{ x: 0, y: Math.max(0, blocks.indexOf(block) - 1) * 56 }}
+                      accessibilityRole="radiogroup"
+                    >
+                      {blocks.map((b) => {
+                        const picked = b === block;
+                        return (
+                          <Pressable
+                            key={b.start}
+                            accessibilityRole="radio"
+                            accessibilityState={{ checked: picked }}
+                            onPress={() =>
+                              setRange({ block: b.start, start: b.start, end: wake(b) })
+                            }
+                            style={({ pressed }) => [
+                              css.block,
+                              pressed && css.pressed,
+                              picked && css.selected,
+                            ]}
+                          >
+                            <View>
+                              <T>
+                                {clock(b.start)} – {clock(wake(b))}
+                              </T>
+                              {known(b) && (
+                                <T size={12} color={picked ? white : muted}>
+                                  Overlaps a recording
+                                </T>
+                              )}
+                            </View>
+                            <T bold>{duration(b.minutes.length)}</T>
+                          </Pressable>
+                        );
+                      })}
+                    </ScrollView>
+                    <View style={{ flexDirection: "row", gap: 10 }}>
+                      <TimeStep label="Start" time={start} move={(m) => move("start", m)} />
+                      <TimeStep label="End" time={end} move={(m) => move("end", m)} />
+                    </View>
+                    <View accessibilityRole="radiogroup" style={{ flexDirection: "row", gap: 10 }}>
+                      {[true, false].map((v) => (
+                        <Pressable
+                          key={String(v)}
+                          accessibilityRole="radio"
+                          accessibilityState={{ checked: nap === v }}
+                          onPress={() => setNap(v)}
+                          style={[css.btn, { flex: 1 }, nap === v && css.selected]}
+                        >
+                          <T medium>{v ? "Nap" : "Sleep"}</T>
+                        </Pressable>
+                      ))}
+                    </View>
+                    {!nap && (
+                      <T size={12} color={muted}>
+                        If this day already has a recording, yours is added beside it and stays out
+                        of Trends until you approve it.
+                      </T>
+                    )}
+                    <B
+                      label={`Add ${nap ? "nap" : "sleep"} · ${duration((end - start) / 60)}`}
+                      on
+                      press={() => {
+                        addByHand(start, { end, nap });
+                        added(start);
+                        setOpen(false);
+                      }}
+                    />
+                  </>
+                )}
+              </>
+            )}
+          </View>
+        </View>
+      </Modal>
+    </>
+  );
+}
 export default function Screen({ trend = false }: { trend?: boolean }) {
   const {
     nights: raw,
@@ -1760,6 +2112,8 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
     phone,
     phoneAccess,
     togglePhone,
+    minLock,
+    setMinLock,
     problem,
     healthProblem,
     setGoal,
@@ -1785,6 +2139,18 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
   if (newest !== raw[0].start) {
     setNewest(raw[0].start);
     select(0);
+  }
+  const page = useRef<ComponentRef<typeof ScrollView>>(null);
+  // After adding sleep, show the day it landed on.
+  const [jump, setJump] = useState<number | null>(null);
+  if (jump !== null) {
+    const at = ordered.findIndex((n) =>
+      [n, ...(n.alternatives ?? []), ...(n.naps ?? [])].some((s) => isAdded(s) && s.start === jump),
+    );
+    if (at >= 0) {
+      setJump(null);
+      select(at);
+    }
   }
   const sample = raw === initial,
     idx = Math.min(i, nights.length - 1);
@@ -1893,6 +2259,7 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
         </Row>
       </View>
       <ScrollView
+        ref={page}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ gap: 14, padding: 16, paddingTop: 6 }}
       >
@@ -2029,6 +2396,30 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
                 <B label="Open Usage access" on press={openUsageSettings} />
               </>
             )}
+            <T size={18} bold>
+              Add sleep
+            </T>
+            <Row>
+              <B
+                label="−"
+                accessibilityLabel="Shorter minimum lock time"
+                disabled={minLock <= shortestLock}
+                press={() => setMinLock(Math.max(shortestLock, minLock - 5))}
+              />
+              <T>At least {duration(minLock)}</T>
+              <B
+                label="+"
+                accessibilityLabel="Longer minimum lock time"
+                disabled={minLock >= 180}
+                press={() => setMinLock(Math.min(180, minLock + 5))}
+              />
+            </Row>
+            <T color={muted}>
+              The shortest time your phone was locked to offer when you add a nap or sleep.
+            </T>
+            <T size={18} bold>
+              Goal
+            </T>
             <Row>
               <B label="−" press={() => setGoal(Math.max(240, goal - 15))} />
               <T>Goal {duration(goal)}</T>
@@ -2127,7 +2518,17 @@ export default function Screen({ trend = false }: { trend?: boolean }) {
               key={JSON.stringify([raw[idx].start, approvedIndex(raw[idx], approvals)])}
               ns={nights.slice(idx)}
               goal={goal}
-            />
+            >
+              <AddSleep
+                shown={idx ? wakeDay(nights[idx]) : new Date()}
+                recorded={sample ? [] : ordered}
+                added={(start) => {
+                  setJump(start);
+                  // The day's recordings, including the new one, are listed at the top.
+                  page.current?.scrollTo({ y: 0 });
+                }}
+              />
+            </NightView>
           </>
         )}
       </ScrollView>
@@ -2238,6 +2639,53 @@ const css = StyleSheet.create({
     justifyContent: "center",
     padding: 16,
     backgroundColor: "#010918b3",
+  },
+  sheetOverlay: { flex: 1, justifyContent: "flex-end", backgroundColor: "#010918b3" },
+  sheet: {
+    // On a small screen the list shrinks so the rest stays visible.
+    flexShrink: 1,
+    gap: 12,
+    padding: 16,
+    borderWidth: 1,
+    borderBottomWidth: 0,
+    borderColor: "#34547e",
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    backgroundColor: "#0e2343",
+  },
+  blocks: {
+    // Four and a half rows, so a longer list shows that it scrolls.
+    maxHeight: 250,
+    minHeight: 64,
+    flexGrow: 0,
+    flexShrink: 1,
+    borderWidth: 1,
+    borderColor: "#20395b",
+    borderRadius: 15,
+    backgroundColor: "#0a1b37",
+  },
+  block: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    minHeight: 52,
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 11,
+  },
+  time: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "#182f54",
+    borderRadius: 12,
+  },
+  timeStep: {
+    width: 44,
+    height: 48,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 12,
   },
   calendar: {
     width: "100%",
