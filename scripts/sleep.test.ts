@@ -927,6 +927,28 @@ test("phone estimates stay out of scores and trends", () => {
   expect(regularity([guess, ...real]).count).toBe(2);
   expect(trends([guess], 30)).toMatchObject({ recent: [], metrics: [] });
 });
+test("regularity places a phone estimate without counting it", () => {
+  const sleep = (d: number, hour: number, minutes: number) => ({
+    start: new Date(2026, 5, d, hour).getTime() / 1000,
+    minutes: Array.from({ length: minutes }, () => ({ stage: 1 })),
+  });
+  const guess = { ...sleep(10, 2, 300), sources: [phoneEstimate] };
+  const real = [sleep(8, 23, 480), sleep(7, 23, 480), sleep(6, 23, 480)];
+  const r = regularity([guess, ...real]);
+  // The week ends on the estimate's day, and its times fit on the chart.
+  expect(r.slots[6]).toMatchObject({ date: "Wed, Jun 10", night: { estimate: true, bed: 120 } });
+  expect(r.slots[6].night!.versus).toBe("Bed 3h 0m later · Rise average · Sleep 3h 0m shorter");
+  expect(r.slots[5].night!.estimate).toBe(false);
+  expect(r.count).toBe(3);
+  expect(r.bed).toEqual({ avg: -60, spread: 0 });
+  expect(r.rating.label).toBe("Good");
+  // With no recordings that week, there is no average to compare with.
+  const alone = regularity([guess, sleep(1, 23, 480)]);
+  expect(alone.count).toBe(0);
+  expect(alone.rating.label).toBe("Not enough nights");
+  expect(alone.slots[6].night!.versus).toBeNull();
+  expect([alone.at(120), alone.at(420)]).toEqual([0, 100]);
+});
 
 test("lock times are listed by unlock day and minimum length", () => {
   const locks = phoneLocks([

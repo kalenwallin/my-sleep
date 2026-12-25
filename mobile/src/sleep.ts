@@ -771,11 +771,12 @@ export const bedColor = "#b694ff";
 export const riseColor = colors[0];
 /**
  * Main sleep on the seven wake dates ending with the first night, placed on one clock so
- * bedtimes, rise times and lengths line up. Days without a recording, including those with
- * only a phone estimate or an added nap, stay as gaps. The first night must be a recording.
+ * bedtimes, rise times and lengths line up. Phone estimates are placed too, but only recordings
+ * set the rating and averages, which are NaN without any. Days with nothing else, or only an
+ * added nap, stay as gaps. The first night can't be an added nap.
  */
 export function regularity(all: Night[]) {
-  const ns = all.filter(counted);
+  const ns = all.filter((n) => !isAddedNap(n));
   const last = calendar(ns[0]);
   const slots = Array.from({ length: 7 }, (_, i) => {
     const key = last - 6 + i;
@@ -795,10 +796,12 @@ export function regularity(all: Night[]) {
       bed: from.getHours() * 60 + from.getMinutes() - before * 1440,
       rise: to.getHours() * 60 + to.getMinutes(),
       asleep: n.minutes.filter(isSleep).length,
+      estimate: isEstimate(n),
     };
     return { ...labels, night };
   });
-  const nights = slots.flatMap((v) => v.night ?? []);
+  const placed = slots.flatMap((v) => v.night ?? []);
+  const nights = placed.filter((v) => !v.estimate);
   const summarize = (key: "bed" | "rise" | "asleep") => {
     const values = nights.map((v) => v[key]);
     const avg = mean(values);
@@ -807,8 +810,8 @@ export function regularity(all: Night[]) {
   const bed = summarize("bed"),
     rise = summarize("rise"),
     asleep = summarize("asleep");
-  const lo = Math.floor(Math.min(...nights.map((v) => v.bed)) / 60) * 60,
-    hi = Math.ceil(Math.max(...nights.map((v) => v.rise)) / 60) * 60;
+  const lo = Math.floor(Math.min(...placed.map((v) => v.bed)) / 60) * 60,
+    hi = Math.ceil(Math.max(...placed.map((v) => v.rise)) / 60) * 60;
   const step = hi - lo > 900 ? 360 : 180;
   const ticks: number[] = [];
   // Adding 0 turns a negative zero into midnight.
@@ -848,18 +851,21 @@ export function regularity(all: Night[]) {
       night: night && {
         ...night,
         times: timeOfDay(night.bed) + " – " + timeOfDay(night.rise),
-        versus: [
-          "Bed " + compare(night.bed, bed.avg, "later", "earlier"),
-          "Rise " + compare(night.rise, rise.avg, "later", "earlier"),
-          "Sleep " + compare(night.asleep, asleep.avg, "longer", "shorter"),
-        ].join(" · "),
+        /** Null when no recording in the week gives an average to compare with. */
+        versus: nights.length
+          ? [
+              "Bed " + compare(night.bed, bed.avg, "later", "earlier"),
+              "Rise " + compare(night.rise, rise.avg, "later", "earlier"),
+              "Sleep " + compare(night.asleep, asleep.avg, "longer", "shorter"),
+            ].join(" · ")
+          : null,
       },
     })),
     guide: {
       text: "Aim for the same bed and rise times daily, within about 1 hour on weekends.",
       url: habits,
     },
-    note: "Rated by how far bed and rise times typically fall from their 7-day averages: Good within 30m, Fair within 1h. Main sleep only.",
+    note: "Rated by how far bed and rise times typically fall from their 7-day averages: Good within 30m, Fair within 1h. Main sleep only. Phone estimates are outlined and don’t count.",
   };
 }
 export function chartIndex(x: number, width: number, length: number) {

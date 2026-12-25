@@ -74,7 +74,7 @@ Android can estimate nights that nothing else recorded, such as on a trip withou
 
 The estimate is the longest overnight stretch, from 3 to 14 hours, between putting the phone down and next unlocking it. Waking the screen without unlocking doesn't end it. A check of up to 3 minutes between midnight and 6 AM counts as awake time. An alarm or call shown over the lock screen can count as an unlock. MySleep reads only screen, lock and power events, not which apps were used.
 
-A phone estimate has times but no stages. It isn't scored or counted in Trends. Any overlapping recording replaces it, and so does another recording of at least 3 hours on the same wake date. Android keeps usage events for only a few days, so the periodic background check also saves estimates to `estimates.json`. Estimates reach the Mac and website on the next sync, where the same rules apply. **Clear phone data** removes them and turns the feature off. The native code is in `mobile/modules/phone-usage`.
+A phone estimate has times but no stages. It isn't scored or counted in Trends. The Regularity card shows it in outline, without counting it in the rating or averages. Any overlapping recording replaces it, and so does another recording of at least 3 hours on the same wake date. Android keeps usage events for only a few days, so the periodic background check also saves estimates to `estimates.json`. Estimates reach the Mac and website on the next sync, where the same rules apply. **Clear phone data** removes them and turns the feature off. The native code is in `mobile/modules/phone-usage`.
 
 ### Add sleep from lock times
 

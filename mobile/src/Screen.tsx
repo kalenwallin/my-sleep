@@ -1206,7 +1206,8 @@ function Regularity({ ns }: { ns: Night[] }) {
         </T>
         {night && (
           <T size={12} color={muted}>
-            {night.versus}
+            {night.estimate && "Phone estimate · "}
+            {night.versus ?? "No recorded nights to compare with"}
           </T>
         )}
       </View>
@@ -1244,20 +1245,21 @@ function Regularity({ ns }: { ns: Night[] }) {
                   stroke="#264169"
                 />
               ))}
-              {[[r.bed.avg, bedColor] as const, [r.rise.avg, riseColor] as const].map(
-                ([avg, color]) => (
-                  <Line
-                    key={color}
-                    x1="0"
-                    x2="100%"
-                    y1={(r.at(avg) * weekHeight) / 100}
-                    y2={(r.at(avg) * weekHeight) / 100}
-                    stroke={color}
-                    strokeWidth={1.5}
-                    strokeDasharray={[5, 5]}
-                  />
-                ),
-              )}
+              {r.count > 0 &&
+                [[r.bed.avg, bedColor] as const, [r.rise.avg, riseColor] as const].map(
+                  ([avg, color]) => (
+                    <Line
+                      key={color}
+                      x1="0"
+                      x2="100%"
+                      y1={(r.at(avg) * weekHeight) / 100}
+                      y2={(r.at(avg) * weekHeight) / 100}
+                      stroke={color}
+                      strokeWidth={1.5}
+                      strokeDasharray={[5, 5]}
+                    />
+                  ),
+                )}
             </Svg>
           </View>
           {r.slots.map((v, j) => (
@@ -1268,7 +1270,12 @@ function Regularity({ ns }: { ns: Night[] }) {
               accessibilityLabel={
                 v.date +
                 (v.night
-                  ? ", " + v.night.times + ", " + duration(v.night.asleep) + " asleep"
+                  ? ", " +
+                    v.night.times +
+                    ", " +
+                    duration(v.night.asleep) +
+                    " asleep" +
+                    (v.night.estimate ? ", phone estimate" : "")
                   : ", no recording")
               }
               disabled={!v.night}
@@ -1284,7 +1291,11 @@ function Regularity({ ns }: { ns: Night[] }) {
                       top: (r.at(v.night.bed) * weekHeight) / 100,
                       height: ((r.at(v.night.rise) - r.at(v.night.bed)) * weekHeight) / 100,
                       borderRadius: 6,
-                      backgroundColor: asleepColor(v.night.asleep),
+                      borderWidth: v.night.estimate ? 2 : 0,
+                      borderColor: asleepColor(v.night.asleep),
+                      backgroundColor: v.night.estimate
+                        ? "transparent"
+                        : asleepColor(v.night.asleep),
                     }}
                   />
                 )}
@@ -1315,7 +1326,9 @@ function Regularity({ ns }: { ns: Night[] }) {
         <Row key={name}>
           <T color={color}>{(color ? "┅ " : "") + name}</T>
           <T bold>
-            {color ? timeOfDay(v.avg) : duration(v.avg)} ±{duration(v.spread)}
+            {r.count
+              ? (color ? timeOfDay(v.avg) : duration(v.avg)) + " ±" + duration(v.spread)
+              : "—"}
           </T>
         </Row>
       ))}
@@ -1334,8 +1347,9 @@ type ReportProps = {
   /** Shown under the summary card. */
   children: ReactNode;
 };
-/** Sleep taken from phone use has only times, so there is nothing to score or chart. */
-function EstimateReport({ ns: [n], original, isNap, children }: ReportProps) {
+/** Sleep taken from phone use has only times, so there are no scores or sensor charts. */
+function EstimateReport({ ns, original, isNap, children }: ReportProps) {
+  const n = ns[0];
   const { change, removeByHand } = useContext(State);
   const added = isAdded(n);
   const kind = isNap ? "nap" : "sleep";
@@ -1388,6 +1402,7 @@ function EstimateReport({ ns: [n], original, isNap, children }: ReportProps) {
           )}
         </SleepEditor>
       </Card>
+      {!isNap && <Regularity key={n.start} ns={ns} />}
     </>
   );
 }

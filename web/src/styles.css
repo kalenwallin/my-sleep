@@ -1114,6 +1114,12 @@ code {
   position: absolute;
   inset-inline: 0;
   border-radius: 7px;
+  background: currentColor;
+}
+.week-track i.estimate {
+  box-sizing: border-box;
+  border: 2px solid;
+  background: transparent;
 }
 .week-caption {
   display: block;

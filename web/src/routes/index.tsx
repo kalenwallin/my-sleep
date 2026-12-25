@@ -582,8 +582,9 @@ type ReportProps = WakeEditor & {
   goal: number;
   remove: (start: number) => void;
 };
-/** Sleep taken from phone use has only times, so there is nothing to score or chart. */
-function EstimateReport({ ns: [n], original, change, remove, isNap }: ReportProps) {
+/** Sleep taken from phone use has only times, so there are no scores or sensor charts. */
+function EstimateReport({ ns, original, change, remove, isNap }: ReportProps) {
+  const n = ns[0];
   const added = isAdded(n);
   const s = stats(n);
   return (
@@ -639,6 +640,7 @@ function EstimateReport({ ns: [n], original, change, remove, isNap }: ReportProp
           )}
         </SleepEditor>
       </article>
+      {!isNap && <Regularity key={n.start} ns={ns} />}
     </div>
   );
 }
@@ -935,7 +937,13 @@ function Regularity({ ns }: { ns: Night[] }) {
                   {name}
                 </span>
                 <span>
-                  <b>{color ? timeOfDay(v.avg) : duration(v.avg)}</b> ±{duration(v.spread)}
+                  {r.count ? (
+                    <>
+                      <b>{color ? timeOfDay(v.avg) : duration(v.avg)}</b> ±{duration(v.spread)}
+                    </>
+                  ) : (
+                    "—"
+                  )}
                 </span>
               </div>
             ))}
@@ -949,7 +957,14 @@ function Regularity({ ns }: { ns: Night[] }) {
               {label}
               {night && " · " + night.times + " · " + duration(night.asleep) + " asleep"}
             </b>
-            <small>{night ? night.versus + " (vs. 7-day average)" : "No recording"}</small>
+            <small>
+              {night?.estimate && "Phone estimate · "}
+              {!night
+                ? "No recording"
+                : night.versus
+                  ? night.versus + " (vs. 7-day average)"
+                  : "No recorded nights to compare with"}
+            </small>
           </div>
           <div className="week">
             <div className="week-lines" aria-hidden="true">
@@ -958,11 +973,18 @@ function Regularity({ ns }: { ns: Night[] }) {
                   <span>{timeOfDay(t, true)}</span>
                 </div>
               ))}
-              <div className="avg" style={{ top: r.at(r.bed.avg) + "%", borderColor: bedColor }} />
-              <div
-                className="avg"
-                style={{ top: r.at(r.rise.avg) + "%", borderColor: riseColor }}
-              />
+              {r.count > 0 && (
+                <>
+                  <div
+                    className="avg"
+                    style={{ top: r.at(r.bed.avg) + "%", borderColor: bedColor }}
+                  />
+                  <div
+                    className="avg"
+                    style={{ top: r.at(r.rise.avg) + "%", borderColor: riseColor }}
+                  />
+                </>
+              )}
             </div>
             {r.slots.map((v, j) => (
               <button
@@ -972,7 +994,12 @@ function Regularity({ ns }: { ns: Night[] }) {
                 aria-label={
                   v.date +
                   (v.night
-                    ? ", " + v.night.times + ", " + duration(v.night.asleep) + " asleep"
+                    ? ", " +
+                      v.night.times +
+                      ", " +
+                      duration(v.night.asleep) +
+                      " asleep" +
+                      (v.night.estimate ? ", phone estimate" : "")
                     : ", no recording")
                 }
                 onClick={() => select(j)}
@@ -982,10 +1009,11 @@ function Regularity({ ns }: { ns: Night[] }) {
                 <span className="week-track">
                   {v.night && (
                     <i
+                      className={v.night.estimate ? "estimate" : undefined}
                       style={{
                         top: r.at(v.night.bed) + "%",
                         height: r.at(v.night.rise) - r.at(v.night.bed) + "%",
-                        background: asleepColor(v.night.asleep),
+                        color: asleepColor(v.night.asleep),
                       }}
                     />
                   )}
