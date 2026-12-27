@@ -163,7 +163,7 @@ export function recordingOptions(original: Night, current: Night) {
       night,
       isNap: true,
       label: isAddedNap(night)
-        ? name + " · Added"
+        ? name + (isCombined(night) ? " · Combined" : " · Added")
         : night.sources?.length
           ? name + " · " + source(night, i)
           : name,
@@ -197,8 +197,15 @@ function combine(a: Session, b: Session): Session {
 export const phoneEstimate = "Phone estimate";
 export const isEstimate = (n: Session) => n.sources?.length === 1 && n.sources[0] === phoneEstimate;
 const addedSources = { nap: "Added nap", sleep: "Added sleep" };
-export const isAddedNap = (n: Session) => n.sources?.[0] === addedSources.nap;
-export const isAdded = (n: Session) => isAddedNap(n) || n.sources?.[0] === addedSources.sleep;
+const combinedSources = { nap: "Combined nap", sleep: "Combined sleep" };
+const from = (n: Session, ...names: string[]) => names.includes(n.sources?.[0] ?? "");
+export const isAddedNap = (n: Session) => from(n, addedSources.nap, combinedSources.nap);
+/** Added sleep that joins two or more times taken from phone use. */
+export const isCombined = (n: Session) => from(n, ...Object.values(combinedSources));
+/** A phone estimate, alone or combined with other times. */
+const hasEstimate = (n: Session) =>
+  isEstimate(n) || (isCombined(n) && !!n.sources?.includes(phoneEstimate));
+export const isAdded = (n: Session) => isCombined(n) || from(n, ...Object.values(addedSources));
 /** Sleep taken from phone use has times but no stages or readings. */
 export const timesOnly = (n: Session) => isEstimate(n) || isAdded(n);
 /** Whether a night's main sleep can count in Trends and averages. */
@@ -348,11 +355,48 @@ const stretch = (start: number, end: number): Session => ({
 });
 export const overlaps = (a: Session, b: Session) => a.start < wake(b) && b.start < wake(a);
 /** Sleep added by hand, keyed by start. It lives with the settings, apart from recordings. */
-export type AddedSleep = { end: number; nap: boolean };
+export type AddedSleep = {
+  end: number;
+  nap: boolean;
+  /** For combined sleep, the times asleep and what each came from. The rest is awake. */
+  parts?: SleepPart[];
+};
+const partKinds = ["estimate", "nap", "sleep"] as const;
+export type SleepPart = { start: number; end: number; from: (typeof partKinds)[number] };
+type Span = { start: number; end: number };
+/** Every unbroken stretch asleep. */
+function asleepSpans(n: Session): Span[] {
+  const spans: Span[] = [];
+  n.minutes.forEach((m, i) => {
+    if (!isSleep(m)) return;
+    const start = n.start + i * 60,
+      last = spans.at(-1);
+    if (last?.end === start) last.end += 60;
+    else spans.push({ start, end: start + 60 });
+  });
+  return spans;
+}
+/** One session covering all the spans, awake between them. */
+function joinSpans(spans: Span[]): Session {
+  const start = Math.min(...spans.map((p) => p.start)),
+    end = Math.max(...spans.map((p) => p.end));
+  const minutes = Array.from({ length: (end - start) / 60 }, (_, i) => {
+    const t = start + i * 60;
+    return { stage: spans.some((p) => t >= p.start && t < p.end) ? 5 : 0 };
+  });
+  return { start, minutes };
+}
+/** What combining these would give, or null for fewer than two or a span over 24 hours. */
+export function joinSleep(ns: Session[]): Session | null {
+  if (ns.length < 2) return null;
+  const joined = joinSpans(ns.flatMap(asleepSpans));
+  return joined.minutes.length * 60 <= day ? joined : null;
+}
 /**
  * Show added sleep alongside the recordings without changing any of them. An added nap joins
  * its date's naps. Added sleep becomes another recording to approve, or the main sleep if its
- * date has nothing else; the first one added that day stays first.
+ * date has nothing else; the first one added that day stays first. Combined sleep takes the
+ * place of the phone estimate it includes.
  */
 export function withAdded(nights: Night[], { added, changed }: Settings): Night[] {
   const list = Object.entries(added);
@@ -360,11 +404,20 @@ export function withAdded(nights: Night[], { added, changed }: Settings): Night[
   const when = (start: string) => changed["added:" + start] ?? 0;
   list.sort(([a, x], [b, y]) => +x.nap - +y.nap || when(a) - when(b));
   const byDate = new Map(nights.map((n) => [calendar(n), n]));
-  for (const [start, { end, nap }] of list) {
-    const session = { ...stretch(+start, end), sources: [addedSources[nap ? "nap" : "sleep"]] };
+  for (const [start, { end, nap, parts }] of list) {
+    const guessed = !!parts?.some((p) => p.from === "estimate");
+    const session = {
+      ...(parts ? joinSpans(parts) : stretch(+start, end)),
+      sources: [
+        (parts ? combinedSources : addedSources)[nap ? "nap" : "sleep"],
+        ...(guessed ? [phoneEstimate] : []),
+      ],
+    };
     const key = calendar(session);
     const n = byDate.get(key);
     if (!n) byDate.set(key, session);
+    else if (isEstimate(n) && overlaps(n, session) && guessed)
+      byDate.set(key, { ...n, ...session });
     else if (nap)
       byDate.set(key, {
         ...n,
@@ -771,7 +824,7 @@ export const bedColor = "#b694ff";
 export const riseColor = colors[0];
 /**
  * Main sleep on the seven wake dates ending with the first night, placed on one clock so
- * bedtimes, rise times and lengths line up. Phone estimates are placed too, but only recordings
+ * bedtimes, rise times and lengths line up. Phone estimates, combined or not, are placed too, but only recordings
  * set the rating and averages, which are NaN without any. Days with nothing else, or only an
  * added nap, stay as gaps. The first night can't be an added nap.
  */
@@ -796,7 +849,7 @@ export function regularity(all: Night[]) {
       bed: from.getHours() * 60 + from.getMinutes() - before * 1440,
       rise: to.getHours() * 60 + to.getMinutes(),
       asleep: n.minutes.filter(isSleep).length,
-      estimate: isEstimate(n),
+      estimate: hasEstimate(n),
     };
     return { ...labels, night };
   });
@@ -1272,10 +1325,32 @@ export function cleanSettings(data: unknown): Settings {
       out.approvals[+k] = { start: choice.start, fingerprint: choice.fingerprint };
   }
   for (const [k, a] of record(v.added)) {
-    const { end, nap } = (a ?? {}) as AddedSleep;
+    const { end, nap, parts } = (a ?? {}) as AddedSleep;
     const length = end - +k;
-    if (whole(+k) && +k > 0 && whole(end) && length > 0 && length <= day && length % 60 === 0)
-      out.added[+k] = { end, nap: nap === true };
+    if (!(whole(+k) && +k > 0 && whole(end) && length > 0 && length <= day && length % 60 === 0))
+      continue;
+    if (parts === undefined) out.added[+k] = { end, nap: nap === true };
+    else if (
+      Array.isArray(parts) &&
+      parts.length > 0 &&
+      parts.length <= 100 &&
+      parts.every(
+        (p) =>
+          whole(p?.start) &&
+          whole(p.end) &&
+          p.start < p.end &&
+          (p.start - +k) % 60 === 0 &&
+          (p.end - +k) % 60 === 0 &&
+          partKinds.includes(p.from),
+      ) &&
+      Math.min(...parts.map((p) => p.start)) === +k &&
+      Math.max(...parts.map((p) => p.end)) === end
+    )
+      out.added[+k] = {
+        end,
+        nap: nap === true,
+        parts: parts.map((p) => ({ start: p.start, end: p.end, from: p.from })),
+      };
   }
   for (const [k, t] of record(v.changed))
     if (/^(goal|(edit|approval|added):\d+)$/.test(k) && whole(t) && t > 0) out.changed[k] = t;
@@ -1320,6 +1395,45 @@ export function removeSleep(s: Settings, start: number, now = Date.now()) {
   if (!s.added[start]) return s;
   const { [start]: gone, ...added } = s.added;
   return stamp(resetAdded(s, start, gone.end, now), "added:" + start, { added }, now);
+}
+/**
+ * Combine times taken from phone use into one sleep record, awake between them. `original` is
+ * each one before its time edits. Only naps combine into a nap; anything else makes sleep.
+ */
+export function combineSleep(
+  s: Settings,
+  pieces: { original: Session; night: Session }[],
+  now = Date.now(),
+) {
+  const joined = joinSleep(pieces.map((p) => p.night));
+  if (!joined) return s;
+  const parts = pieces
+    .flatMap(({ original, night }) => {
+      const before = s.added[original.start]?.parts;
+      const kind = isEstimate(night) ? "estimate" : isAddedNap(night) ? "nap" : "sleep";
+      // Combining again keeps what each part first came from.
+      if (isCombined(night) && before)
+        return before.flatMap((p) => {
+          const start = Math.max(p.start, night.start),
+            end = Math.min(p.end, wake(night));
+          return start < end ? [{ ...p, start, end }] : [];
+        });
+      return asleepSpans(night).map((span): SleepPart => ({ ...span, from: kind }));
+    })
+    .sort((a, b) => a.start - b.start);
+  const nap = pieces.every((p) => isAddedNap(p.night));
+  for (const { original, night } of pieces)
+    if (isAdded(night)) s = removeSleep(s, original.start, now);
+  return addSleep(s, joined.start, { end: wake(joined), nap, parts }, now);
+}
+/** Undo combineSleep. The phone estimate is still saved, so it shows again by itself. */
+export function splitSleep(s: Settings, start: number, now = Date.now()) {
+  const parts = s.added[start]?.parts;
+  if (!parts) return s;
+  s = removeSleep(s, start, now);
+  for (const p of parts)
+    if (p.from !== "estimate") s = addSleep(s, p.start, { end: p.end, nap: p.from === "nap" }, now);
+  return s;
 }
 export type WakeEditor = {
   original: Night;

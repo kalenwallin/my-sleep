@@ -62,6 +62,10 @@ import {
   addEstimates,
   isEstimate,
   isAdded,
+  isCombined,
+  joinSleep,
+  combineSleep,
+  splitSleep,
   timesOnly,
   withAdded,
   addSleep,
@@ -175,6 +179,9 @@ const State = createContext({
   setMinLock: (_minutes: number) => {},
   addByHand: (_start: number, _sleep: AddedSleep) => {},
   removeByHand: (_start: number) => {},
+  /** Join times taken from phone use into one sleep record. */
+  combine: (_pieces: { original: Night; night: Night }[]) => {},
+  split: (_start: number) => {},
   /** Why the last automatic Mac sync failed, or "" after a successful one. */
   problem: "",
   /** Why the last automatic Health Connect read failed, or "" after a successful one. */
@@ -428,6 +435,12 @@ export function Provider({ children }: { children: ReactNode }) {
         },
         removeByHand(start) {
           adjust(removeSleep(latest.current.settings, start));
+        },
+        combine(pieces) {
+          adjust(combineSleep(latest.current.settings, pieces));
+        },
+        split(start) {
+          adjust(splitSleep(latest.current.settings, start));
         },
         problem,
         healthProblem,
@@ -1046,12 +1059,18 @@ function NightView({
   original: Night;
   children: ReactNode;
 }) {
-  const { approvals, approve } = useContext(State);
+  const { approvals, approve, combine } = useContext(State);
   const approved = approvedIndex(original, approvals) === 0;
   const options = recordingOptions(original, ns[0]),
     [selection, setPick] = useState(0),
     pick = selection < options.length ? selection : 0,
     selected = options[pick];
+  // While combining, the options ticked to join. Only times from phone use can be combined.
+  const [ticked, setTicked] = useState<number[] | null>(null);
+  const joinable = options.flatMap((o, i) => (timesOnly(o.night) ? [i] : []));
+  const combining = ticked !== null && joinable.length > 1;
+  const pieces = combining ? options.filter((_, i) => ticked.includes(i)) : [];
+  const joined = joinSleep(pieces.map((p) => p.night));
   const Report = timesOnly(selected.night) ? EstimateReport : NightReport;
   return (
     <>
@@ -1059,9 +1078,21 @@ function NightView({
         <View style={css.recordings}>
           <View style={css.recordingHeader}>
             <T medium color={muted} size={13}>
-              {options.length} recordings
+              {combining ? "Choose times to combine" : options.length + " recordings"}
             </T>
-            {!!original.alternatives?.length &&
+            {!combining && joinable.length > 1 && (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setTicked(joinable)}
+                style={({ pressed }) => [css.approve, pressed && css.pressed]}
+              >
+                <T medium color={blue} size={13}>
+                  Combine
+                </T>
+              </Pressable>
+            )}
+            {!combining &&
+              !!original.alternatives?.length &&
               !selected.isNap &&
               !isEstimate(selected.night) &&
               (approved && pick === 0 ? (
@@ -1080,35 +1111,73 @@ function NightView({
                 </Pressable>
               ))}
           </View>
-          <View accessibilityRole="radiogroup" style={{ gap: 4 }}>
-            {options.map(({ night: o, label }, i) => (
-              <Pressable
-                key={i}
-                accessibilityRole="radio"
-                accessibilityState={{ checked: i === pick }}
-                onPress={() => setPick(i)}
-                style={({ pressed }) => [
-                  css.recording,
-                  pressed && css.pressed,
-                  i === pick && css.selected,
-                ]}
-              >
-                <Row>
-                  <View style={{ flex: 1 }}>
-                    <T bold>{label}</T>
-                  </View>
-                  {i === 0 && !isEstimate(o) && (!approved || pick !== 0) && (
-                    <T size={12} color={pick === 0 ? white : colors[3]}>
-                      {approved ? "✓ Approved" : "In Trends"}
-                    </T>
-                  )}
-                </Row>
-                <T size={12} color={i === pick ? white : muted}>
-                  {clock(o.start)} – {clock(wake(o))} · {duration(stats(o).total)} asleep
-                </T>
-              </Pressable>
-            ))}
+          <View accessibilityRole={combining ? undefined : "radiogroup"} style={{ gap: 4 }}>
+            {options.map(({ night: o, label }, i) => {
+              const on = combining ? ticked.includes(i) : i === pick;
+              const disabled = combining && !joinable.includes(i);
+              return (
+                <Pressable
+                  key={i}
+                  accessibilityRole={combining ? "checkbox" : "radio"}
+                  accessibilityState={{ checked: on, disabled }}
+                  disabled={disabled}
+                  onPress={() =>
+                    combining
+                      ? setTicked(on ? ticked.filter((t) => t !== i) : [...ticked, i])
+                      : setPick(i)
+                  }
+                  style={({ pressed }) => [
+                    css.recording,
+                    pressed && css.pressed,
+                    on && css.selected,
+                    disabled && css.disabled,
+                  ]}
+                >
+                  <Row>
+                    <View style={{ flex: 1 }}>
+                      <T bold>{(combining && !disabled ? (on ? "☑ " : "☐ ") : "") + label}</T>
+                    </View>
+                    {!combining && i === 0 && !isEstimate(o) && (!approved || pick !== 0) && (
+                      <T size={12} color={pick === 0 ? white : colors[3]}>
+                        {approved ? "✓ Approved" : "In Trends"}
+                      </T>
+                    )}
+                  </Row>
+                  <T size={12} color={on ? white : muted}>
+                    {clock(o.start)} – {clock(wake(o))} · {duration(stats(o).total)} asleep
+                  </T>
+                </Pressable>
+              );
+            })}
           </View>
+          {combining && (
+            <View style={{ gap: 8, paddingTop: 8 }}>
+              <T size={12} color={muted}>
+                {joined
+                  ? `${clock(joined.start)} – ${clock(wake(joined))} · ${duration(stats(joined).total)} asleep · ${duration(stats(joined).awake)} awake`
+                  : pieces.length < 2
+                    ? "Choose at least two."
+                    : "Combined sleep can’t be longer than 24 hours."}
+              </T>
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                <View style={{ flex: 1 }}>
+                  <B label="Cancel" press={() => setTicked(null)} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <B
+                    label="Combine"
+                    on
+                    disabled={!joined}
+                    press={() => {
+                      combine(pieces);
+                      setTicked(null);
+                      setPick(0);
+                    }}
+                  />
+                </View>
+              </View>
+            </View>
+          )}
         </View>
       )}
       <Report
@@ -1350,14 +1419,17 @@ type ReportProps = {
 /** Sleep taken from phone use has only times, so there are no scores or sensor charts. */
 function EstimateReport({ ns, original, isNap, children }: ReportProps) {
   const n = ns[0];
-  const { change, removeByHand } = useContext(State);
-  const added = isAdded(n);
+  const { change, removeByHand, split } = useContext(State);
+  const added = isAdded(n),
+    combined = isCombined(n);
   const kind = isNap ? "nap" : "sleep";
   const s = stats(n);
   return (
     <>
       <Card>
-        <T color={muted}>{added ? "Added " + kind : "Phone estimate"} · Time asleep</T>
+        <T color={muted}>
+          {combined ? "Combined " + kind : added ? "Added " + kind : "Phone estimate"} · Time asleep
+        </T>
         <T size={30} bold color={isNap ? undefined : asleepColor(s.total)}>
           {duration(s.total)}
         </T>
@@ -1365,12 +1437,15 @@ function EstimateReport({ ns, original, isNap, children }: ReportProps) {
           {clock(n.start)} – {clock(wake(n))}
         </T>
         <T color={muted}>
-          {added
-            ? "You added this from a time your phone was locked. It has no stages, so it isn’t scored."
-            : "Based on when you put your phone down and next unlocked it. It isn’t scored or counted in Trends. A recording of this night replaces it."}
+          {combined
+            ? "You combined times your phone was locked. Time between them counts as awake. It has no stages, so it isn’t scored."
+            : added
+              ? "You added this from a time your phone was locked. It has no stages, so it isn’t scored."
+              : "Based on when you put your phone down and next unlocked it. It isn’t scored or counted in Trends. A recording of this night replaces it."}
         </T>
         {!added && <SleepRangeBar minutes={s.total} />}
-        {added && (
+        {combined && <B label="Split" press={() => split(original.start)} />}
+        {added && !combined && (
           <B
             label={"Remove added " + kind}
             press={() =>
@@ -1396,7 +1471,7 @@ function EstimateReport({ ns, original, isNap, children }: ReportProps) {
           </Row>
           {s.awake > 0 && (
             <Row>
-              <T color={colors[0]}>● Checked phone</T>
+              <T color={colors[0]}>● {combined ? "Awake" : "Checked phone"}</T>
               <T bold>{duration(s.awake)}</T>
             </Row>
           )}

@@ -47,6 +47,9 @@ import {
   changeGoal,
   noSettings,
   addEstimates,
+  combineSleep,
+  splitSleep,
+  joinSleep,
   isEstimate,
   phoneEstimate,
   phoneNights,
@@ -1028,4 +1031,75 @@ test("added naps join the day's naps, and the only sleep on a day leads it", () 
   expect(addEstimates([], [guess], both.added).nights).toEqual([]);
   expect(addEstimates([], [guess], s.added).nights).toEqual([guess]);
   expect(withAdded([guess], both)[0]).toMatchObject(guess);
+});
+test("combining a phone estimate and an added nap makes one sleep, and splitting undoes it", () => {
+  const bed = start,
+    nap = bed + 330 * 60;
+  const guess = {
+    start: bed,
+    minutes: Array.from({ length: 230 }, (_, i) => ({ stage: i === 100 ? 0 : 5 })),
+    sources: ["Phone estimate"],
+  };
+  const before = addSleep(noSettings, nap, { end: nap + 170 * 60, nap: true }, 1);
+  const pieces = (s: typeof before) => {
+    const [n] = withAdded([guess], s);
+    return recordingOptions(n, editedNights([n], s.edits)[0]);
+  };
+  const s = combineSleep(before, pieces(before), 2);
+  expect(Object.keys(s.added)).toEqual([String(bed)]);
+  // The parts survive a sync.
+  expect(cleanSettings(JSON.parse(JSON.stringify(s)))).toEqual(s);
+  expect(mergeSettings(before, s).added).toEqual(s.added);
+  const [n, ...others] = withAdded([guess], s);
+  expect(others).toEqual([]);
+  expect(n.sources).toEqual(["Combined sleep", "Phone estimate"]);
+  // The Regularity card still outlines it and leaves it out of the averages.
+  const week = regularity([n]);
+  expect(week.count).toBe(0);
+  expect(week.slots[6].night).toMatchObject({ asleep: 399, estimate: true });
+  expect(n.naps).toBeUndefined();
+  expect(n.alternatives).toBeUndefined();
+  expect(wake(n)).toBe(nap + 170 * 60);
+  expect(stats(n)).toMatchObject({ total: 399, awake: 101, napMinutes: 0 });
+  expect(trends([n], 7).recent).toHaveLength(1);
+
+  // Combining again keeps where each part came from.
+  const later = wake(n) + 1800;
+  const more = addSleep(s, later, { end: later + 1200, nap: true }, 3);
+  const again = combineSleep(more, pieces(more), 4);
+  expect(again.added[bed].parts?.map((p) => p.from)).toEqual([
+    "estimate",
+    "estimate",
+    "nap",
+    "nap",
+  ]);
+
+  const split = splitSleep(s, bed, 5);
+  expect(split.added).toEqual(before.added);
+  expect(withAdded([guess], split)).toEqual(withAdded([guess], before));
+
+  // A real recording leads the day, with the combined sleep beside it.
+  const [real] = withAdded([{ ...night(bed, 400), sources: ["Pad"] }], s);
+  expect(real.sources).toEqual(["Pad"]);
+  expect(real.alternatives).toHaveLength(1);
+});
+test("only naps combine into a nap, and bad or overlong combinations are rejected", () => {
+  let s = addSleep(noSettings, start, { end: start + 1800, nap: true }, 1);
+  s = addSleep(s, start + 3600, { end: start + 5400, nap: true }, 1);
+  const [n] = withAdded([], s);
+  const both = combineSleep(s, recordingOptions(n, n), 2);
+  expect(both.added[start].nap).toBe(true);
+  // Combined sleep without a phone estimate counts like other added sleep.
+  const added = addSleep(s, start, { end: start + 1800, nap: false }, 2);
+  const [day1] = withAdded([], added);
+  const [whole] = withAdded([], combineSleep(added, recordingOptions(day1, day1), 3));
+  expect(whole.sources).toEqual(["Combined sleep"]);
+  expect(regularity([whole]).count).toBe(1);
+  expect(joinSleep([n])).toBeNull();
+  expect(joinSleep([n, { ...n, start: n.start + day }])).toBeNull();
+  expect(
+    cleanSettings({
+      added: { 60: { end: 660, nap: false, parts: [{ start: 60, end: 600, from: "nap" }] } },
+    }).added,
+  ).toEqual({});
 });

@@ -88,6 +88,10 @@ import {
   type SleepRange,
   isEstimate,
   isAdded,
+  isCombined,
+  joinSleep,
+  combineSleep,
+  splitSleep,
   timesOnly,
   withAdded,
   removeSleep,
@@ -512,7 +516,11 @@ function Last({
   approved,
   approve,
   remove,
+  combine,
+  split,
 }: WakeEditor & {
+  combine: (pieces: { original: Night; night: Night }[]) => void;
+  split: (start: number) => void;
   approved: boolean;
   remove: (start: number) => void;
   approve: (recording: Night) => void;
@@ -523,15 +531,27 @@ function Last({
     [selection, setPick] = useState(0),
     pick = selection < options.length ? selection : 0,
     selected = options[pick];
+  // While combining, the options ticked to join. Only times from phone use can be combined.
+  const [ticked, setTicked] = useState<number[] | null>(null);
+  const joinable = options.flatMap((o, i) => (timesOnly(o.night) ? [i] : []));
+  const combining = ticked !== null && joinable.length > 1;
+  const pieces = combining ? options.filter((_, i) => ticked.includes(i)) : [];
+  const joined = joinSleep(pieces.map((p) => p.night));
   const View = timesOnly(selected.night) ? EstimateReport : Report;
   return (
     <>
       {options.length > 1 && (
         <div className="switch recordings">
           <span>
-            <Layers /> {options.length} recordings
+            <Layers /> {combining ? "Choose times to combine" : options.length + " recordings"}
           </span>
-          {!!original.alternatives?.length &&
+          {!combining && joinable.length > 1 && (
+            <button className="approve" onClick={() => setTicked(joinable)}>
+              Combine
+            </button>
+          )}
+          {!combining &&
+            !!original.alternatives?.length &&
             !selected.isNap &&
             !isEstimate(selected.night) &&
             (approved && pick === 0 ? (
@@ -541,33 +561,72 @@ function Last({
                 Approve for Trends
               </button>
             ))}
-          <div role="radiogroup" aria-label="Recordings for this date">
-            {options.map(({ night: o, label }, i) => (
-              <button
-                key={i}
-                role="radio"
-                aria-checked={i === pick}
-                className={i === pick ? "active" : ""}
-                onClick={() => setPick(i)}
-              >
-                <b>
-                  {label}
-                  {i === 0 && !isEstimate(o) && (!approved || pick !== 0) && (
-                    <small>{approved ? "✓ Approved" : "In Trends"}</small>
-                  )}
-                </b>
-                <small>
-                  {clock(o.start)} – {clock(wake(o))} · {duration(stats(o).total)} asleep
-                </small>
-              </button>
-            ))}
+          <div
+            className="options"
+            role={combining ? "group" : "radiogroup"}
+            aria-label="Recordings for this date"
+          >
+            {options.map(({ night: o, label }, i) => {
+              const on = combining ? ticked.includes(i) : i === pick;
+              const disabled = combining && !joinable.includes(i);
+              return (
+                <button
+                  key={i}
+                  role={combining ? "checkbox" : "radio"}
+                  aria-checked={on}
+                  disabled={disabled}
+                  className={on ? "active" : ""}
+                  onClick={() =>
+                    combining
+                      ? setTicked(on ? ticked.filter((t) => t !== i) : [...ticked, i])
+                      : setPick(i)
+                  }
+                >
+                  <b>
+                    {(combining && !disabled ? (on ? "☑ " : "☐ ") : "") + label}
+                    {!combining && i === 0 && !isEstimate(o) && (!approved || pick !== 0) && (
+                      <small>{approved ? "✓ Approved" : "In Trends"}</small>
+                    )}
+                  </b>
+                  <small>
+                    {clock(o.start)} – {clock(wake(o))} · {duration(stats(o).total)} asleep
+                  </small>
+                </button>
+              );
+            })}
           </div>
+          {combining && (
+            <>
+              <span>
+                {joined
+                  ? `${clock(joined.start)} – ${clock(wake(joined))} · ${duration(stats(joined).total)} asleep · ${duration(stats(joined).awake)} awake`
+                  : pieces.length < 2
+                    ? "Choose at least two."
+                    : "Combined sleep can’t be longer than 24 hours."}
+              </span>
+              <div className="actions">
+                <button onClick={() => setTicked(null)}>Cancel</button>
+                <button
+                  className="active"
+                  disabled={!joined}
+                  onClick={() => {
+                    combine(pieces);
+                    setTicked(null);
+                    setPick(0);
+                  }}
+                >
+                  Combine
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
       <View
         original={selected.original}
         change={change}
         remove={remove}
+        split={split}
         key={pick}
         isNap={selected.isNap}
         ns={[selected.night, ...ns.slice(1)]}
@@ -581,18 +640,22 @@ type ReportProps = WakeEditor & {
   ns: Night[];
   goal: number;
   remove: (start: number) => void;
+  split: (start: number) => void;
 };
 /** Sleep taken from phone use has only times, so there are no scores or sensor charts. */
-function EstimateReport({ ns, original, change, remove, isNap }: ReportProps) {
+function EstimateReport({ ns, original, change, remove, split, isNap }: ReportProps) {
   const n = ns[0];
-  const added = isAdded(n);
+  const added = isAdded(n),
+    combined = isCombined(n);
   const s = stats(n);
   return (
     <div className="layout">
       <article className="score">
         <h3>
           {isNap ? <Sun /> : <Moon />}{" "}
-          {!added ? "Phone estimate" : isNap ? "Added nap" : "Added sleep"}
+          {added
+            ? (combined ? "Combined " : "Added ") + (isNap ? "nap" : "sleep")
+            : "Phone estimate"}
         </h3>
         <div className="summary">
           <div>
@@ -605,11 +668,18 @@ function EstimateReport({ ns, original, change, remove, isNap }: ReportProps) {
         </div>
         {!added && <SleepRangeBar minutes={s.total} />}
         <small>
-          {added
-            ? "You added this from a time your phone was locked. It has no stages, so it isn’t scored."
-            : "Based on when you put your phone down and next unlocked it. It isn’t scored or counted in Trends. A recording of this night replaces it."}
+          {combined
+            ? "You combined times your phone was locked. Time between them counts as awake. It has no stages, so it isn’t scored."
+            : added
+              ? "You added this from a time your phone was locked. It has no stages, so it isn’t scored."
+              : "Based on when you put your phone down and next unlocked it. It isn’t scored or counted in Trends. A recording of this night replaces it."}
         </small>
-        {added && (
+        {combined && (
+          <div className="actions">
+            <button onClick={() => split(original.start)}>Split</button>
+          </div>
+        )}
+        {added && !combined && (
           <div className="actions">
             <button
               onClick={() => {
@@ -631,10 +701,10 @@ function EstimateReport({ ns, original, change, remove, isNap }: ReportProps) {
             </div>
           </StageTimeline>
           {s.awake > 0 && (
-            <div className="legend">
+            <div className="legend below-ticks">
               <span>
                 <i style={{ background: colors[0] }} />
-                Checked phone <b>{duration(s.awake)}</b>
+                {combined ? "Awake" : "Checked phone"} <b>{duration(s.awake)}</b>
               </span>
             </div>
           )}
@@ -1346,6 +1416,8 @@ function App() {
             approved={approvedIndex(nights[idx], approvals) >= 0}
             approve={(recording) => adjust(changeApproval(settings, recording))}
             remove={(start) => adjust(removeSleep(settings, start))}
+            combine={(pieces) => adjust(combineSleep(settings, pieces))}
+            split={(start) => adjust(splitSleep(settings, start))}
             ns={ns.slice(idx)}
             goal={goal}
           />

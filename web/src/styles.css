@@ -149,13 +149,13 @@ button.active {
   max-width: 100%;
   margin: -6px 0 18px;
 }
-.recordings [role="radiogroup"] {
+.recordings .options {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
   flex-basis: 100%;
 }
-.recordings [role="radio"] {
+.recordings .options button {
   flex: 1 1 215px;
 }
 .recordings b {
@@ -509,6 +509,10 @@ details[open] summary > svg {
 .legend {
   flex-wrap: wrap;
   gap: 6px;
+}
+/* The times under a timeline hang below its box. */
+.legend.below-ticks {
+  margin-top: 34px;
 }
 .legend span {
   display: flex;
